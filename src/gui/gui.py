@@ -66,6 +66,8 @@ class Gui:
         self._cancel_event = threading.Event()
         self._backend_thread_holder: WorkerThread | None = None
         self._backend_thread_status = BackendThreadStatus.STANDBY
+        self._toggle_quick_compare: bool = False
+        self._toggle_sync_now: bool = False
         self._current_run_trigger: str | None = None
         self._active_sync: SyncDirs | None = None
         self._last_tray_state: tuple[str, str] | None = None
@@ -267,23 +269,29 @@ class Gui:
 
     @property
     def toggle_state_quick_compare(self) -> bool:
-        return self.actions_panel.button_quick_compare.config('relief')[-1] == TkinterCfgRelief.SUNKEN.value
+        return self._toggle_quick_compare
 
     @toggle_state_quick_compare.setter
     def toggle_state_quick_compare(self, value: bool):
-        self.actions_panel.button_quick_compare.config(
-            relief=TkinterCfgRelief.SUNKEN.value if value else TkinterCfgRelief.RAISED.value
-        )
+        self._toggle_quick_compare = bool(value)
+        if hasattr(self, 'actions_panel'):
+            with contextlib.suppress(Exception):
+                self.actions_panel.button_quick_compare.config(
+                    relief=TkinterCfgRelief.SUNKEN.value if self._toggle_quick_compare else TkinterCfgRelief.RAISED.value
+                )
 
     @property
     def toggle_state_sync_now(self) -> bool:
-        return self.actions_panel.button_sync_now.config('relief')[-1] == TkinterCfgRelief.SUNKEN.value
+        return self._toggle_sync_now
 
     @toggle_state_sync_now.setter
     def toggle_state_sync_now(self, value: bool):
-        self.actions_panel.button_sync_now.config(
-            relief=TkinterCfgRelief.SUNKEN.value if value else TkinterCfgRelief.RAISED.value
-        )
+        self._toggle_sync_now = bool(value)
+        if hasattr(self, 'actions_panel'):
+            with contextlib.suppress(Exception):
+                self.actions_panel.button_sync_now.config(
+                    relief=TkinterCfgRelief.SUNKEN.value if self._toggle_sync_now else TkinterCfgRelief.RAISED.value
+                )
 
     @property
     def entry_paths(self) -> EntryPaths:
@@ -1007,11 +1015,39 @@ class Gui:
 
         UpdateModal(self.root, release_info)
 
+    def _dispatch_pending_manual_trigger(self):
+        """Immediately start a queued manual/tray compare or sync if still in STANDBY."""
+        if not self._gui_initialized or self.backend_thread_status != BackendThreadStatus.STANDBY:
+            return
+        now = datetime.datetime.now()
+        if self.toggle_state_quick_compare:
+            self._current_run_trigger = 'quick_compare'
+            self.call_backend_thread(also_sync=False, timestamp=now)
+        elif self.toggle_state_sync_now:
+            self._current_run_trigger = 'sync_now'
+            self.call_backend_thread(also_sync=True, timestamp=now)
+
     def button_action_quick_compare(self):
-        self.toggle_state_quick_compare = not self.toggle_state_quick_compare
+        if self.backend_thread_status == BackendThreadStatus.STANDBY:
+            self.toggle_state_quick_compare = True
+            self._current_run_trigger = 'quick_compare'
+            if self._gui_initialized:
+                self.call_backend_thread(also_sync=False, timestamp=datetime.datetime.now())
+        elif self.backend_thread_status == BackendThreadStatus.RUNNING:
+            self.request_stop_operation()
+        else:
+            self.toggle_state_quick_compare = False
 
     def button_action_sync_now(self):
-        self.toggle_state_sync_now = not self.toggle_state_sync_now
+        if self.backend_thread_status == BackendThreadStatus.STANDBY:
+            self.toggle_state_sync_now = True
+            self._current_run_trigger = 'sync_now'
+            if self._gui_initialized:
+                self.call_backend_thread(also_sync=True, timestamp=datetime.datetime.now())
+        elif self.backend_thread_status == BackendThreadStatus.RUNNING:
+            self.request_stop_operation()
+        else:
+            self.toggle_state_sync_now = False
 
     def button_action_schedule_sync(self):
         self.toggle_state_schedule = not self.toggle_state_schedule
@@ -1052,11 +1088,13 @@ class Gui:
         """Trigger immediate synchronization from the system tray menu."""
         if self.backend_thread_status == BackendThreadStatus.STANDBY:
             self.toggle_state_sync_now = True
+            self.root.after(0, self._dispatch_pending_manual_trigger)
 
     def tray_action_quick_compare(self):
         """Trigger quick comparison from the system tray menu."""
         if self.backend_thread_status == BackendThreadStatus.STANDBY:
             self.toggle_state_quick_compare = True
+            self.root.after(0, self._dispatch_pending_manual_trigger)
 
     def _on_default_notification_clicked(self):
         """Handle user clicking a standard completion notification."""

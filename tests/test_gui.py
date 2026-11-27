@@ -2604,3 +2604,45 @@ def test_paths_panel_and_call_backend_thread_zero_main_thread_io(monkeypatch):
         assert len(unc_io_calls) >= 1
     finally:
         gui.root.destroy()
+
+
+def test_immediate_sync_and_compare_dispatch_without_watchdog(tmp_path, monkeypatch):
+    """Verify Sync Now and Start Compare dispatch immediately without waiting for backend_watchdog."""
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        root.destroy()
+    except tk.TclError:
+        pytest.skip('Tkinter display not available')
+
+    from gui.enums import BackendThreadStatus
+    from gui.gui import Gui
+
+    monkeypatch.setattr(tk.Tk, 'mainloop', lambda self: None)
+    monkeypatch.setattr(Gui, 'load_config', lambda self: None)
+    monkeypatch.setattr(Gui, 'backend_watchdog', lambda self: None)
+    monkeypatch.setattr(Gui, 'log_queue_watchdog', lambda self: None)
+    monkeypatch.setattr('gui.worker_thread.WorkerThread.start', lambda self: None)
+
+    gui = Gui()
+    try:
+        src = tmp_path / 'src'
+        tgt = tmp_path / 'tgt'
+        src.mkdir()
+        tgt.mkdir()
+        gui.entry_paths.set([(str(src), str(tgt))])
+
+        gui.button_action_sync_now()
+        assert gui.backend_thread_status == BackendThreadStatus.RUNNING
+        assert gui.backend_thread_holder is not None
+        assert gui._current_run_trigger == 'sync_now'
+
+        gui.backend_thread_holder = None
+        assert gui.backend_thread_status == BackendThreadStatus.STANDBY
+
+        gui.button_action_quick_compare()
+        assert gui.backend_thread_status == BackendThreadStatus.RUNNING
+        assert gui.backend_thread_holder is not None
+        assert gui._current_run_trigger == 'quick_compare'
+    finally:
+        gui.root.destroy()

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 The version is centrally maintained in `pyproject.toml`.
 
+## [1.5.5] - 2026-11-27
+
+### Changed
+- **Immediate Operation Dispatch (`gui/gui.py`)**:
+  - Replaced `ModernButton` widget-relief polling with explicit `_toggle_quick_compare` and `_toggle_sync_now` state properties while keeping button relief styles synchronized.
+  - Dispatched `Sync Now`, `Start Compare`, and tray action triggers immediately (`0 ms` lag) instead of waiting up to 1,000 ms for the next `backend_watchdog` tick.
+
 ## [1.5.4] - 2026-11-27
 
 ### Changed
