@@ -15,6 +15,10 @@ DEFAULT_COPY_CHUNK_THRESHOLD = 4 * 1024 * 1024  # 4 MiB
 DEFAULT_COPY_CHUNK_SIZE = 1024 * 1024  # 1 MiB
 
 
+class CopyCancelledError(Exception):
+    """Raised when a file copy is cooperatively cancelled via cancel_event."""
+
+
 def get_actual_case_name(path: str | os.PathLike[str]) -> str | None:
     """Return the exact casing of a file or directory name as stored on disk using os.scandir."""
     path_str = str(path).rstrip('\\/')
@@ -189,7 +193,7 @@ def robust_copy(
         completed = False
         try:
             if cancel_event is not None and cancel_event.is_set():
-                raise InterruptedError('Copy cancelled')
+                raise CopyCancelledError('Copy cancelled')
 
             ensure_directory_case(target_dir, verified_cache=verified_dir_cache)
             # Remove any stale temporary file left from an earlier crash or power loss
@@ -208,12 +212,12 @@ def robust_copy(
                 with open(source_str, 'rb') as src_f, open(temp_target, 'wb') as dst_f:
                     while True:
                         if cancel_event is not None and cancel_event.is_set():
-                            raise InterruptedError('Copy cancelled')
+                            raise CopyCancelledError('Copy cancelled')
                         buf = src_f.read(effective_chunk_size)
                         if not buf:
                             break
                         if cancel_event is not None and cancel_event.is_set():
-                            raise InterruptedError('Copy cancelled')
+                            raise CopyCancelledError('Copy cancelled')
                         dst_f.write(buf)
                         copied_bytes += len(buf)
                         if progress_callback is not None:
@@ -221,14 +225,14 @@ def robust_copy(
                                 progress_callback(copied_bytes, file_size)
                 shutil.copystat(source_str, temp_target)
                 if cancel_event is not None and cancel_event.is_set():
-                    raise InterruptedError('Copy cancelled')
+                    raise CopyCancelledError('Copy cancelled')
 
             if os.path.isfile(target_str):
                 unlock_file_attributes(target_str)
             os.replace(temp_target, target_str)
             completed = True
             return
-        except InterruptedError:
+        except CopyCancelledError:
             raise
         except FileNotFoundError:
             # Permanent error (e.g. source disappeared) - fail fast without retries

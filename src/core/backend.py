@@ -14,6 +14,7 @@ import openpyxl  # type: ignore[import-untyped]
 
 from core.file import CstmPath, File, compare_files
 from core.file_ops import (
+    CopyCancelledError,
     robust_copy,
     robust_delete,
     robust_move,
@@ -34,9 +35,6 @@ from utils.utils import (
     get_size,
     log_progress,
 )
-
-# Lazily populated or monkeypatched in GUI tests without coupling core.backend to tkinter
-ActionSelection: Any = None
 
 __all__ = [
     'CompareDirs',
@@ -237,15 +235,11 @@ class CompareDirs:
                 source_rel_lower = source_file.rel_to_root.lower()
                 target_file = target_rel_paths_lower.get(source_rel_lower)
                 if target_file is not None:
-                    success, same = (
-                        compare_files(
-                            source_file,
-                            target_file,
-                            comparison_method=self.comparison_method,
-                            cancel_requested=self.cancel_requested,
-                        )
-                        if self.cancel_requested is not None
-                        else compare_files(source_file, target_file, comparison_method=self.comparison_method)
+                    success, same = compare_files(
+                        source_file,
+                        target_file,
+                        comparison_method=self.comparison_method,
+                        cancel_requested=self.cancel_requested,
                     )
                     if success and same:
                         if not target_file.has_cached_stats and source_file.has_cached_stats:
@@ -283,15 +277,11 @@ class CompareDirs:
                 # Check if the file name exists in both source and target
                 if source_file.name in target_filenames:
                     target_file = target_filenames[source_file.name]
-                    success, same = (
-                        compare_files(
-                            source_file,
-                            target_file,
-                            comparison_method=self.comparison_method,
-                            cancel_requested=self.cancel_requested,
-                        )
-                        if self.cancel_requested is not None
-                        else compare_files(source_file, target_file, comparison_method=self.comparison_method)
+                    success, same = compare_files(
+                        source_file,
+                        target_file,
+                        comparison_method=self.comparison_method,
+                        cancel_requested=self.cancel_requested,
                     )
                     if success and same:
                         if not target_file.has_cached_stats and source_file.has_cached_stats:
@@ -612,60 +602,21 @@ class SyncDirs:
         logger.info('Finished synchronizing directories')
         self.print_errors()
 
-    def open_confirmation_popup(self):
-        popup_cls = ActionSelection
-        if popup_cls is None:
-            from gui.confirmation_popup import ActionSelection as gui_action_selection
+    def open_confirmation_popup(self) -> bool:
+        from gui.confirmation_popup import run_confirmation_popup
 
-            popup_cls = gui_action_selection
-
-        result_event = threading.Event()
-        popup_holder: dict[str, Any] = {}
-
-        def create_popup():
-            popup = popup_cls(
-                self.root_gui,
-                self.files_available_to_copy,
-                self.files_available_to_move,
-                self.files_available_to_delete,
-                self.default_actions,
-                on_close_callback=result_event.set,
-            )
-            popup_holder['popup'] = popup
-
-        # Delegate widget creation to the main GUI thread
-        self.root_gui.after(0, create_popup)
-
-        try:
-            while not result_event.is_set():
-                if hasattr(self, 'cancel_requested') and self.cancel_requested.is_set():
-                    return False
-                result_event.wait(0.2)
-        finally:
-            if not result_event.is_set() or (hasattr(self, 'cancel_requested') and self.cancel_requested.is_set()):
-
-                def cleanup_popup():
-                    p = popup_holder.get('popup')
-                    if p and hasattr(p, 'popup'):
-                        try:
-                            if p.popup.winfo_exists():
-                                p.popup.destroy()
-                        except Exception:
-                            pass
-
-                self.root_gui.after(0, cleanup_popup)
-
-        popup = popup_holder.get('popup')
-        if popup and popup.finished:
-            self.files_requested_to_copy, self.files_requested_to_move, self.files_requested_to_delete = (
-                popup.get_outputs()
-            )
-            return popup.proceed
-
-        self.files_requested_to_copy = list()
-        self.files_requested_to_move = list()
-        self.files_requested_to_delete = list()
-        return False
+        proceed, req_copy, req_move, req_delete = run_confirmation_popup(
+            self.root_gui,
+            self.files_available_to_copy,
+            self.files_available_to_move,
+            self.files_available_to_delete,
+            self.default_actions,
+            cancel_requested=getattr(self, 'cancel_requested', None),
+        )
+        self.files_requested_to_copy = req_copy if proceed else []
+        self.files_requested_to_move = req_move if proceed else []
+        self.files_requested_to_delete = req_delete if proceed else []
+        return proceed
 
     def cancel(self):
         """Signal cooperative cancellation to stop processing after current file."""
@@ -736,7 +687,7 @@ class SyncDirs:
                         log_progress('Copied', i, n_files, start_time, interval=log_interval, cstm_msg=copy_speed)
                     else:
                         log_progress(meta['past'], i, n_files, start_time, interval=log_interval)
-            except InterruptedError:
+            except CopyCancelledError:
                 logger.info(f'{meta["title"]} aborted mid-file due to user cancellation request')
                 break
             except Exception as e:

@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../s
 import pytest
 
 from core.file_ops import (
+    CopyCancelledError,
     ensure_directory_case,
     get_actual_case_name,
     rename_case_safe,
@@ -453,7 +454,7 @@ def test_robust_copy_chunked_cancel_cleans_up_without_retry(tmp_path, monkeypatc
     def abort_after_first_chunk(copied: int, _total: int):
         cancel_ev.set()
 
-    with pytest.raises(InterruptedError):
+    with pytest.raises(CopyCancelledError):
         robust_copy(
             source,
             target,

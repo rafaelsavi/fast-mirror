@@ -31,7 +31,7 @@ def test_open_confirmation_popup_approved(monkeypatch):
         def after(self, delay, func):
             func()
 
-    monkeypatch.setattr('core.backend.ActionSelection', DummyPopup)
+    monkeypatch.setattr('gui.confirmation_popup.ActionSelection', DummyPopup)
 
     sync = SyncDirs.__new__(SyncDirs)
     sync.root_gui = DummyRoot()
@@ -62,7 +62,7 @@ def test_open_confirmation_popup_cancelled(monkeypatch):
         def after(self, delay, func):
             func()
 
-    monkeypatch.setattr('core.backend.ActionSelection', DummyPopup)
+    monkeypatch.setattr('gui.confirmation_popup.ActionSelection', DummyPopup)
 
     sync = SyncDirs.__new__(SyncDirs)
     sync.root_gui = DummyRoot()
@@ -400,7 +400,7 @@ def test_e2e_syncdirs_selective_execution_with_popup(tmp_path, monkeypatch):
         root.after(50, user_interact)
         return popup
 
-    monkeypatch.setattr('core.backend.ActionSelection', interactive_action_selection)
+    monkeypatch.setattr('gui.confirmation_popup.ActionSelection', interactive_action_selection)
 
     try:
 

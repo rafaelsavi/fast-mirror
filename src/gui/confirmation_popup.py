@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import os
+import threading
 import tkinter as tk
 import winsound
 from collections.abc import Callable
 from tkinter import messagebox, ttk
+from typing import Any
 
 from core.file import CstmPath
 from gui.components.checkbox_treeview import CustomCheckboxTreeView
@@ -39,6 +41,7 @@ __all__ = [
     '_format_move_origin',
     'get_file_category_group',
     'get_file_type_badge',
+    'run_confirmation_popup',
 ]
 
 
@@ -1280,3 +1283,58 @@ class ActionSelection:
 
     def get_outputs(self) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[str]]:
         return self.files_requested_to_copy, self.files_requested_to_move, self.files_requested_to_delete
+
+
+def run_confirmation_popup(
+    root_gui: Any,
+    files_to_copy: list[Any],
+    files_to_move: list[Any],
+    files_to_delete: list[Any],
+    default_actions: list[Action],
+    cancel_requested: threading.Event | None = None,
+    on_popup_opened: Callable[[Any], None] | None = None,
+) -> tuple[bool, list[tuple[str, str]], list[tuple[str, str]], list[str]]:
+    """Dispatch ActionSelection onto the Tk main thread, wait for user input, and clean up safely."""
+    result_event = threading.Event()
+    popup_holder: dict[str, Any] = {}
+
+    def create_popup() -> None:
+        popup = ActionSelection(
+            root_gui,
+            files_to_copy,
+            files_to_move,
+            files_to_delete,
+            default_actions,
+            on_close_callback=result_event.set,
+        )
+        popup_holder['popup'] = popup
+        if on_popup_opened is not None:
+            with contextlib.suppress(Exception):
+                on_popup_opened(popup)
+
+    root_gui.after(0, create_popup)
+
+    try:
+        while not result_event.is_set():
+            if cancel_requested is not None and cancel_requested.is_set():
+                return False, [], [], []
+            result_event.wait(0.2)
+    finally:
+        if not result_event.is_set() or (cancel_requested is not None and cancel_requested.is_set()):
+
+            def cleanup_popup() -> None:
+                p = popup_holder.get('popup')
+                if p and hasattr(p, 'popup'):
+                    with contextlib.suppress(Exception):
+                        if p.popup.winfo_exists():
+                            p.popup.destroy()
+
+            with contextlib.suppress(Exception):
+                root_gui.after(0, cleanup_popup)
+
+    popup = popup_holder.get('popup')
+    if popup and popup.finished:
+        req_copy, req_move, req_delete = popup.get_outputs()
+        return bool(popup.proceed), req_copy, req_move, req_delete
+
+    return False, [], [], []

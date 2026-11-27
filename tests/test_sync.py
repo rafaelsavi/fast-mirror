@@ -888,10 +888,10 @@ def test_compare_dirs_preserves_compare_error_files(tmp_path, monkeypatch):
 
     orig_compare = file_mod.compare_files
 
-    def fake_compare(f1, f2, comparison_method=CompareMethod.METADATA):
+    def fake_compare(f1, f2, comparison_method=CompareMethod.METADATA, **kwargs):
         if f1.name == 'bad.txt':
             return False, False
-        return orig_compare(f1, f2, comparison_method=comparison_method)
+        return orig_compare(f1, f2, comparison_method=comparison_method, **kwargs)
 
     monkeypatch.setattr(file_mod, 'compare_files', fake_compare)
 

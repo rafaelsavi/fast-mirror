@@ -45,6 +45,8 @@ def is_newer_version(candidate: str, current: str = APP_VERSION) -> bool:
     """Return True if candidate version is strictly higher than current version according to SemVer."""
     cand_tuple = parse_version(candidate)
     curr_tuple = parse_version(current)
+    if all(part == 0 for part in curr_tuple):
+        return False
     max_len = max(len(cand_tuple), len(curr_tuple))
     cand_padded = cand_tuple + (0,) * (max_len - len(cand_tuple))
     curr_padded = curr_tuple + (0,) * (max_len - len(curr_tuple))

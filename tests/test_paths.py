@@ -214,28 +214,86 @@ def test_entry_paths_quote_handling(tmp_path):
     assert parsed_single[1] == os.path.realpath(str(target))
 
 
-def test_scan_skips_and_reports_junctions_or_symlinks(tmp_path):
-    """Verify directory scanning skips symlinks/junctions safely and logs a summary warning."""
+def test_scan_traverses_ntfs_junctions_and_skips_symlinks(tmp_path, monkeypatch):
+    """Verify directory scanning still follows NTFS junctions while skipping and warning on symlinks."""
     import logging
 
     from core.file import CstmPath
     from utils.logger import logger
 
-    scan_root = tmp_path / 'ScanRoot'
-    scan_root.mkdir()
-    (scan_root / 'real.txt').write_text('real')
-
-    linked_target = tmp_path / 'LinkedTarget'
-    linked_target.mkdir()
-    (linked_target / 'secret.txt').write_text('inside-link')
-
-    link_path = scan_root / 'link_dir'
+    # 1. NTFS Junctions on Windows must be traversed (preserving pre-1.5.3 backup behavior)
     if sys.platform == 'win32':
         import _winapi
 
-        _winapi.CreateJunction(str(linked_target), str(link_path))
-    else:
-        os.symlink(linked_target, link_path, target_is_directory=True)
+        junc_root = tmp_path / 'JunctionRoot'
+        junc_root.mkdir()
+        (junc_root / 'direct.txt').write_text('direct')
+
+        junc_target = tmp_path / 'JunctionTarget'
+        junc_target.mkdir()
+        (junc_target / 'mounted.txt').write_text('inside-junction')
+
+        _winapi.CreateJunction(str(junc_target), str(junc_root / 'junc_dir'))
+
+        junc_records: list[logging.LogRecord] = []
+
+        class _JuncHandler(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                junc_records.append(record)
+
+        jh = _JuncHandler(level=logging.WARNING)
+        logger.logger.addHandler(jh)
+        try:
+            junc_scanned = CstmPath.get_from_dir(junc_root, exclude=[])
+        finally:
+            logger.logger.removeHandler(jh)
+
+        assert sorted(p.name for p in junc_scanned) == ['direct.txt', 'mounted.txt']
+        assert not any('Skipped' in r.getMessage() for r in junc_records)
+
+    # 2. Symbolic links must be skipped and summarized with a WARNING log
+    sym_root = tmp_path / 'SymRoot'
+    sym_root.mkdir()
+    (sym_root / 'real.txt').write_text('real')
+    linked_target = tmp_path / 'SymTarget'
+    linked_target.mkdir()
+    (linked_target / 'secret.txt').write_text('inside-symlink')
+
+    symlink_created = False
+    try:
+        os.symlink(linked_target, sym_root / 'sym_dir', target_is_directory=True)
+        symlink_created = True
+    except OSError:
+        pass
+
+    if not symlink_created:
+        import contextlib
+        from pathlib import Path
+
+        real_scandir = os.scandir
+
+        class _FakeSymlinkEntry:
+            name = 'sym_dir'
+            path = str(sym_root / 'sym_dir')
+
+            def is_symlink(self) -> bool:
+                return True
+
+            def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+                return False
+
+            def is_file(self, *, follow_symlinks: bool = True) -> bool:
+                return False
+
+        @contextlib.contextmanager
+        def _patched_scandir(p):
+            with real_scandir(p) as it:
+                items = list(it)
+                if Path(p) == sym_root:
+                    items.append(_FakeSymlinkEntry())
+                yield iter(items)
+
+        monkeypatch.setattr(os, 'scandir', _patched_scandir)
 
     records: list[logging.LogRecord] = []
 
@@ -246,10 +304,9 @@ def test_scan_skips_and_reports_junctions_or_symlinks(tmp_path):
     handler = _ListHandler(level=logging.DEBUG)
     logger.logger.addHandler(handler)
     try:
-        scanned = CstmPath.get_from_dir(scan_root, exclude=[])
+        scanned = CstmPath.get_from_dir(sym_root, exclude=[])
     finally:
         logger.logger.removeHandler(handler)
 
-    names = sorted(p.name for p in scanned)
-    assert names == ['real.txt']
-    assert any('Skipped 1 symlink(s)/junction(s)' in r.getMessage() and r.levelno == logging.WARNING for r in records)
+    assert sorted(p.name for p in scanned) == ['real.txt']
+    assert any('Skipped 1 symbolic link(s)' in r.getMessage() and r.levelno == logging.WARNING for r in records)

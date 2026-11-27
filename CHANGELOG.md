@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 The version is centrally maintained in `pyproject.toml`.
 
+## [1.5.9] - 2026-11-27
+
+### Fixed
+- **NTFS Junction Traversal Preserved (`core/file.py`)**:
+  - Restored traversal of NTFS directory junctions in `CstmPath.get_from_dir` so existing junction-backed folders continue to synchronize normally, while keeping skip detection and `WARNING` summaries exclusively for symbolic links (`is_symlink()`).
+- **Dedicated Cancellation Exception (`core/file_ops.py`, `core/backend.py`)**:
+  - Replaced `InterruptedError` with a dedicated `CopyCancelledError` exception in `robust_copy` and `SyncDirs._execute_batch` so OS-level `EINTR` signals can never be mistaken for cooperative user cancellation.
+- **Updater Sentinel & Schedule Overlap Guard (`utils/updater.py`, `gui/gui.py`)**:
+  - Guarded `is_newer_version` against the `'0.0.0'` fallback version sentinel and updated `last_realized_sync` on sync completion so manual syncs spanning across a scheduled slot do not immediately re-trigger a duplicate scheduled run.
+
+### Changed
+- **Confirmation Popup & Backend Cleanup (`gui/confirmation_popup.py`, `core/backend.py`, `gui/gui.py`)**:
+  - Consolidated confirmation popup thread dispatch and cleanup into `run_confirmation_popup()` and removed test-only compatibility shims from `core/backend.py` and `core/file.py`.
+
 ## [1.5.8] - 2026-11-27
 
 ### Changed

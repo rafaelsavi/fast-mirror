@@ -1459,6 +1459,7 @@ class Gui:
                 had_work = bool(compare.files_to_copy or compare.files_to_move or compare.files_to_delete)
                 cancelled = self._cancel_event.is_set()
                 if not cancelled and sync is not None:
+                    self.last_realized_sync = datetime.datetime.now()
                     total_errors = (
                         sum(1 for _, success in sync.files_copied if not success)
                         + sum(1 for _, success in sync.files_moved if not success)
@@ -1677,60 +1678,32 @@ class Gui:
         default_actions: list[Action],
     ) -> tuple[bool, list[tuple[str, str]], list[tuple[str, str]], list[str]]:
         """Present ActionSelection on the Tk main thread and return user choices cleanly."""
-        from gui.confirmation_popup import ActionSelection
+        from gui.confirmation_popup import run_confirmation_popup
 
-        result_event = threading.Event()
-        popup_holder: dict[str, ActionSelection] = {}
-
-        def create_popup():
-            popup = ActionSelection(
-                self.root,
-                files_to_copy,
-                files_to_move,
-                files_to_delete,
-                default_actions,
-                on_close_callback=result_event.set,
-            )
-            popup_holder['popup'] = popup
-            if self._current_run_trigger == 'schedule':
-                is_hidden = False
+        def _notify_if_scheduled_hidden(_popup: Any) -> None:
+            if self._current_run_trigger != 'schedule':
+                return
+            is_hidden = False
+            with contextlib.suppress(Exception):
+                is_hidden = self.root.state() in ('withdrawn', 'iconic')
+            if is_hidden:
                 with contextlib.suppress(Exception):
-                    is_hidden = self.root.state() in ('withdrawn', 'iconic')
-                if is_hidden:
-                    with contextlib.suppress(Exception):
-                        self.root.notify(
-                            'Scheduled backup is waiting for your confirmation before synchronizing files. '
-                            'Click to review.',
-                            title='FastMirror - Action Required',
-                            on_click=self.root.show_window,
-                        )
+                    self.root.notify(
+                        'Scheduled backup is waiting for your confirmation before synchronizing files. '
+                        'Click to review.',
+                        title='FastMirror - Action Required',
+                        on_click=self.root.show_window,
+                    )
 
-        self.root.after(0, create_popup)
-
-        try:
-            while not result_event.is_set():
-                if self._cancel_event.is_set():
-                    return False, [], [], []
-                result_event.wait(0.2)
-        finally:
-            if not result_event.is_set() or self._cancel_event.is_set():
-
-                def cleanup_popup():
-                    p = popup_holder.get('popup')
-                    if p and hasattr(p, 'popup'):
-                        with contextlib.suppress(Exception):
-                            if p.popup.winfo_exists():
-                                p.popup.destroy()
-
-                with contextlib.suppress(Exception):
-                    self.root.after(0, cleanup_popup)
-
-        popup = popup_holder.get('popup')
-        if popup and popup.finished:
-            req_copy, req_move, req_delete = popup.get_outputs()
-            return bool(popup.proceed), req_copy, req_move, req_delete
-
-        return False, [], [], []
+        return run_confirmation_popup(
+            self.root,
+            files_to_copy,
+            files_to_move,
+            files_to_delete,
+            default_actions,
+            cancel_requested=self._cancel_event,
+            on_popup_opened=_notify_if_scheduled_hidden,
+        )
 
     def get_next_appointment(self) -> datetime.datetime | None:
         """Calculate and update the next scheduled backup appointment timestamp."""

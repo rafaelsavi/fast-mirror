@@ -168,7 +168,7 @@ class CstmPath(Path):
             return all_paths
 
         stack = [base_path]
-        skipped_links = 0
+        skipped_symlinks = 0
 
         while stack:
             curr_dir = stack.pop()
@@ -185,16 +185,14 @@ class CstmPath(Path):
                         rel_posix = rel_entry.as_posix()
 
                         try:
-                            is_junction_fn = getattr(entry, 'is_junction', None)
-                            is_reparse = entry.is_symlink() or (callable(is_junction_fn) and is_junction_fn())
-                            if is_reparse:
+                            if entry.is_symlink():
                                 if not (spec.match_file(rel_posix) or spec.match_file(rel_posix + '/')):
-                                    skipped_links += 1
-                                    logger.debug(f"Skipping symlink or junction: '{entry.path}'")
+                                    skipped_symlinks += 1
+                                    logger.debug(f"Skipping symbolic link: '{entry.path}'")
                                 continue
 
                             if entry.is_dir(follow_symlinks=False):
-                                # Skip directory if excluded by pattern
+                                # Skip directory if excluded by pattern (NTFS junctions are traversed as directories)
                                 if not (spec.match_file(rel_posix) or spec.match_file(rel_posix + '/')):
                                     stack.append(Path(entry.path))
                             elif entry.is_file(follow_symlinks=False) and not spec.match_file(rel_posix):
@@ -208,8 +206,8 @@ class CstmPath(Path):
             except (PermissionError, FileNotFoundError, OSError) as e:
                 logger.warning(f"Could not scan directory '{curr_dir}': {e}")
 
-        if skipped_links > 0:
-            logger.warning(f"Skipped {skipped_links:,} symlink(s)/junction(s) while scanning '{dir_path}'.")
+        if skipped_symlinks > 0:
+            logger.warning(f"Skipped {skipped_symlinks:,} symbolic link(s) while scanning '{dir_path}'.")
 
         logger.info(
             f"Finished scanning '{dir_path}' with {len(all_paths):,} files in {format_elapsed_time(start_time)}."
@@ -336,19 +334,12 @@ class File:
     ) -> None:
         if self._compare_success is None:
             if self.source and self.target:
-                if cancel_requested is not None:
-                    self._compare_success, self._same = compare_files(
-                        self.source,
-                        self.target,
-                        comparison_method=compare_method,
-                        cancel_requested=cancel_requested,
-                    )
-                else:
-                    self._compare_success, self._same = compare_files(
-                        self.source,
-                        self.target,
-                        comparison_method=compare_method,
-                    )
+                self._compare_success, self._same = compare_files(
+                    self.source,
+                    self.target,
+                    comparison_method=compare_method,
+                    cancel_requested=cancel_requested,
+                )
             else:
                 raise CustomException(f"Cannot compare files '{self.source}' and '{self.target}'. One of them is None.")
 
