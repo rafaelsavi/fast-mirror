@@ -238,7 +238,7 @@ class ActionsPanel(ttk.LabelFrame):
             cfg_frame,
             text='Save',
             command=self.on_save_config,
-            width=6,
+            width=7,
         )
         apply_icon(self.button_save_config, 'save')
         self.button_save_config.pack(side='left', padx=2)
@@ -672,3 +672,12 @@ class ActionsPanel(ttk.LabelFrame):
     def get_active_profile(self) -> str:
         """Return the currently selected profile name."""
         return self.profile_var.get()
+
+    def set_dirty_state(self, is_dirty: bool) -> None:
+        """Reflect whether active profile settings have unsaved changes on the Save button."""
+        if not hasattr(self, 'button_save_config'):
+            return
+        if getattr(self, '_last_dirty_state', None) == is_dirty:
+            return
+        self._last_dirty_state = is_dirty
+        apply_icon(self.button_save_config, 'save', text='Save *' if is_dirty else 'Save')

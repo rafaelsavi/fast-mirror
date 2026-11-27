@@ -7,6 +7,7 @@ backed by dedicated management windows (DirectoryPairsModal & ExclusionsModal).
 import contextlib
 import os
 import tkinter as tk
+from collections.abc import Callable
 from tkinter import messagebox, ttk
 from typing import Literal
 
@@ -23,11 +24,13 @@ class PathsPanel(ttk.LabelFrame):
         master: tk.Misc,
         entry_paths: EntryPaths | None = None,
         entry_exclusions: EntryExclusions | None = None,
+        on_config_changed: Callable[[], None] | None = None,
         **kwargs,
     ):
         super().__init__(master, text=' Directory Pairs & Exclusions ', **kwargs)
 
         self._pair_health_cache: dict[str, TargetHealth] = {}
+        self.on_config_changed = on_config_changed
 
         self._create_widgets(entry_paths, entry_exclusions)
 
@@ -161,6 +164,9 @@ class PathsPanel(ttk.LabelFrame):
             self.lbl_pair_count.set_variant('info', text=f'{valid_count} configured', is_bold=True)
         else:
             self.lbl_pair_count.set_variant('neutral_bold', text='0 configured', is_bold=True)
+        if getattr(self, 'on_config_changed', None) is not None:
+            with contextlib.suppress(Exception):
+                self.on_config_changed()
 
     def _update_exclusion_count(self):
         """Update the exclusion pattern count badge."""
@@ -171,6 +177,9 @@ class PathsPanel(ttk.LabelFrame):
             self.lbl_excl_count.set_variant('neutral_bold', text=f'{len(patterns)} patterns', is_bold=True)
         else:
             self.lbl_excl_count.set_variant('neutral', text='0 patterns', is_bold=False)
+        if getattr(self, 'on_config_changed', None) is not None:
+            with contextlib.suppress(Exception):
+                self.on_config_changed()
 
     def open_pairs_manager(self):
         """Open the interactive directory pairs manager modal."""

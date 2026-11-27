@@ -2692,3 +2692,163 @@ def test_progress_updates_throttled_and_coalesced(monkeypatch):
         assert gui.telemetry_bar.lbl_status.cget('text') == 'Ready'
     finally:
         gui.root.destroy()
+
+
+def test_dirty_indicator_and_interactive_profile_switch_prompt(tmp_path, monkeypatch):
+    """Verify live dirty indicator (* title / Save *) and Yes/No/Cancel profile switch prompt."""
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        root.destroy()
+    except tk.TclError:
+        pytest.skip('Tkinter display not available')
+
+    from gui.gui import Gui
+    from utils.constants import WINDOW_TITLE
+
+    monkeypatch.setattr(tk.Tk, 'mainloop', lambda self: None)
+    monkeypatch.setattr(Gui, 'load_config', lambda self: None)
+    monkeypatch.setattr(Gui, 'backend_watchdog', lambda self: None)
+    monkeypatch.setattr(Gui, 'log_queue_watchdog', lambda self: None)
+
+    gui = Gui(config_path=str(tmp_path / 'config.json'))
+    try:
+        gui.button_action_save_config(ask_confirmation=False)
+        gui.profile_manager.save_profile('Work', gui._get_blank_config_vars(), sync_active_config=False)
+        gui.actions_panel.set_profiles(gui.profile_manager.list_profiles(), 'Default')
+
+        assert gui.root.title() == WINDOW_TITLE
+        assert gui.actions_panel.button_save_config.cget('text') == 'Save'
+
+        # Modify setting -> dirty indicator turns on
+        gui.checkbox_var_save_report.set(True)
+        gui.root.update()
+        assert gui.root.title() == f'{WINDOW_TITLE} *'
+        assert gui.actions_panel.button_save_config.cget('text') == 'Save *'
+
+        # Cancel combobox switch -> remains on Default, restores combobox display, preserves unsaved flag
+        monkeypatch.setattr('gui.gui.messagebox.askyesnocancel', lambda *a, **k: None)
+        gui.actions_panel.profile_var.set('Work')
+        gui.actions_panel._on_combobox_profile_selected()
+        assert gui.active_profile_name == 'Default'
+        assert gui.actions_panel.profile_var.get() == 'Default'
+        assert gui.checkbox_var_save_report.get() is True
+
+        # Choose Yes -> saves Default then switches cleanly to Work
+        monkeypatch.setattr('gui.gui.messagebox.askyesnocancel', lambda *a, **k: True)
+        gui.actions_panel.profile_var.set('Work')
+        gui.actions_panel._on_combobox_profile_selected()
+        assert gui.active_profile_name == 'Work'
+        assert gui.profile_manager.load_profile('Default')['checkbox_var_save_report'] is True
+        assert gui.root.title() == WINDOW_TITLE
+        assert gui.actions_panel.button_save_config.cget('text') == 'Save'
+
+        # Dirty Work, choose No -> discards changes and switches to Default
+        gui.checkbox_var_confirm_sync.set(False)
+        gui.root.update()
+        assert gui.root.title() == f'{WINDOW_TITLE} *'
+        monkeypatch.setattr('gui.gui.messagebox.askyesnocancel', lambda *a, **k: False)
+        gui.actions_panel.profile_var.set('Default')
+        gui.actions_panel._on_combobox_profile_selected()
+        assert gui.active_profile_name == 'Default'
+        assert gui.profile_manager.load_profile('Work')['checkbox_var_confirm_sync'] is True
+    finally:
+        gui.root.destroy()
+
+
+def test_wake_from_sleep_missed_schedule_catchup(monkeypatch):
+    """Verify backend_watchdog catches up appointments missed by <=12h after sleep but skips older ones."""
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        root.destroy()
+    except tk.TclError:
+        pytest.skip('Tkinter display not available')
+
+    import datetime
+
+    from gui.gui import Gui
+
+    monkeypatch.setattr(tk.Tk, 'mainloop', lambda self: None)
+    monkeypatch.setattr(Gui, 'load_config', lambda self: None)
+    monkeypatch.setattr(Gui, 'log_queue_watchdog', lambda self: None)
+
+    watchdog_calls: list[int] = []
+    monkeypatch.setattr(Gui, 'backend_watchdog', lambda self: watchdog_calls.append(1))
+    gui = Gui()
+    monkeypatch.undo()
+    try:
+        triggered: list[tuple[bool, datetime.datetime]] = []
+        monkeypatch.setattr(
+            gui, 'call_backend_thread', lambda also_sync, timestamp: triggered.append((also_sync, timestamp))
+        )
+        monkeypatch.setattr(gui.root, 'after', lambda *a, **k: 'after-id')
+
+        gui.toggle_state_schedule = True
+        now = datetime.datetime.now()
+
+        # 1. Stale appointment (>12h ago) -> ignored
+        gui._scheduled_next_appointment = now - datetime.timedelta(hours=15)
+        gui.backend_watchdog()
+        assert triggered == []
+
+        # 2. Recent missed appointment (45m ago) -> caught up
+        gui._scheduled_next_appointment = now - datetime.timedelta(minutes=45)
+        gui.last_realized_sync = None
+        gui.backend_watchdog()
+        assert len(triggered) == 1
+        assert triggered[0][0] is True
+        assert gui._current_run_trigger == 'schedule'
+    finally:
+        gui.root.destroy()
+
+
+def test_scheduled_confirm_popup_notifies_when_minimized(tmp_path, monkeypatch):
+    """Verify scheduled sync confirmation emits a tray notification when window is withdrawn."""
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        root.destroy()
+    except tk.TclError:
+        pytest.skip('Tkinter display not available')
+
+    from core.file import CstmPath
+    from gui.gui import Gui
+    from utils.utils import Action
+
+    monkeypatch.setattr(tk.Tk, 'mainloop', lambda self: None)
+    monkeypatch.setattr(Gui, 'load_config', lambda self: None)
+    monkeypatch.setattr(Gui, 'backend_watchdog', lambda self: None)
+    monkeypatch.setattr(Gui, 'log_queue_watchdog', lambda self: None)
+
+    gui = Gui()
+    try:
+        notifications: list[tuple[str, str | None]] = []
+        monkeypatch.setattr(
+            gui.root, 'notify', lambda message, title=None, on_click=None: notifications.append((message, title))
+        )
+
+        class _DummySelection:
+            def __init__(self, _master, _c, _m, _d, _def, on_close_callback=None):
+                self.finished = True
+                self.proceed = False
+                if on_close_callback:
+                    on_close_callback()
+
+            def get_outputs(self):
+                return [], [], []
+
+        monkeypatch.setattr('gui.confirmation_popup.ActionSelection', _DummySelection)
+        gui.root.withdraw()
+        gui._current_run_trigger = 'schedule'
+
+        monkeypatch.setattr(gui.root, 'after', lambda _ms, fn: fn())
+        res = gui._confirm_sync_actions(
+            [(CstmPath(tmp_path / 'a.txt'), CstmPath(tmp_path / 'b.txt'))], [], [], [Action.COPY]
+        )
+
+        assert res[0] is False
+        assert len(notifications) == 1
+        assert notifications[0][1] == 'FastMirror - Action Required'
+    finally:
+        gui.root.destroy()

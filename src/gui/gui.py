@@ -77,6 +77,9 @@ class Gui:
         self._last_tray_state: tuple[str, str] | None = None
         self._build_mirror_confirmed: bool = False
         self._last_saved_config_vars: dict[str, Any] | None = None
+        self._dirty_refresh_pending: bool = False
+        self._last_dirty_indicator: bool | None = None
+        self._scheduled_next_appointment: datetime.datetime | None = None
         self._progress_lock = threading.Lock()
         self._progress_generation: int = 0
         self._last_progress_dispatch_ts: float = 0.0
@@ -288,7 +291,9 @@ class Gui:
         if hasattr(self, 'actions_panel'):
             with contextlib.suppress(Exception):
                 self.actions_panel.button_quick_compare.config(
-                    relief=TkinterCfgRelief.SUNKEN.value if self._toggle_quick_compare else TkinterCfgRelief.RAISED.value
+                    relief=TkinterCfgRelief.SUNKEN.value
+                    if self._toggle_quick_compare
+                    else TkinterCfgRelief.RAISED.value
                 )
 
     @property
@@ -352,7 +357,7 @@ class Gui:
             on_load_config_from_file=self.button_action_load_config_from_file,
             on_save_config=self.button_action_save_config,
             on_save_config_as=self.button_action_save_config_as,
-            on_select_profile=self.button_action_switch_profile,
+            on_select_profile=lambda name: self.button_action_switch_profile(name, prompt_unsaved=True),
             on_new_profile=self.button_action_new_profile,
             on_delete_profile=self.button_action_delete_profile,
             on_clone_profile=self.button_action_clone_profile,
@@ -394,6 +399,7 @@ class Gui:
         # Paths Panel
         self.paths_panel = PathsPanel(
             right_container,
+            on_config_changed=self.schedule_dirty_indicator_refresh,
             padding=6,
         )
         self.paths_panel.grid(row=0, column=0, sticky='ew', pady=(0, 6))
@@ -427,6 +433,7 @@ class Gui:
         self.root.bind('<Control-O>', lambda e: self.button_action_load_config_from_file())
         self.root.bind('<Control-r>', lambda e: self.button_action_load_config())
         self.root.bind('<Control-R>', lambda e: self.button_action_load_config())
+        self._bind_dirty_indicator_traces()
 
     def apply_theme(self, theme_name: str = 'native'):
         """Apply fast hardware-accelerated Windows native theme and visual styling tokens."""
@@ -499,6 +506,7 @@ class Gui:
             if getattr(self, 'current_theme', 'native') != 'native':
                 self.apply_theme('native')
             self.get_next_appointment()
+            self.refresh_dirty_indicator()
             logger.info('GUI configuration was reset')
 
     def _get_current_config_vars(self) -> dict[str, Any]:
@@ -587,6 +595,7 @@ class Gui:
         if hasattr(self, 'text_var_next_appointment'):
             with contextlib.suppress(Exception):
                 self.get_next_appointment()
+        self.refresh_dirty_indicator()
 
     def _normalize_config(self, config: dict[str, Any]) -> dict[str, Any]:
         """Normalize configuration values into canonical immutable types for dirty detection."""
@@ -634,8 +643,60 @@ class Gui:
         """Record the current GUI configuration as the saved baseline for dirty detection."""
         try:
             self._last_saved_config_vars = self._normalize_config(self._get_current_config_vars())
+            self.refresh_dirty_indicator()
         except Exception as e:
             logger.warning(f'Could not record saved config snapshot: {e}')
+
+    def _bind_dirty_indicator_traces(self) -> None:
+        """Attach lightweight dirty-state refresh listeners to tracked configuration controls."""
+        tracked_vars: list[tk.Variable] = [
+            self.radio_var_compare_method,
+            self.checkbox_var_save_report,
+            self.checkbox_var_confirm_sync,
+            self.toggle_auto_scroll,
+        ]
+        for action in Action.get_options():
+            tracked_vars.append(self.checkbox_default_actions.get_var(action))
+        tracked_vars.extend(self.week_days.checkboxes.values())
+        tracked_vars.extend(self.log_levels.checkboxes.values())
+
+        for tracked_var in tracked_vars:
+            tracked_var.trace_add('write', self.schedule_dirty_indicator_refresh)
+
+        if hasattr(self, 'schedule_panel') and hasattr(self.schedule_panel, 'entry_times'):
+            self.schedule_panel.entry_times.bind(
+                '<KeyRelease>',
+                lambda _e: self.schedule_dirty_indicator_refresh(),
+                add='+',
+            )
+
+    def schedule_dirty_indicator_refresh(self, *_args: Any) -> None:
+        """Coalesce dirty-indicator UI refreshes on the idle loop."""
+        if not getattr(self, '_gui_initialized', False):
+            return
+        if self._dirty_refresh_pending:
+            return
+        self._dirty_refresh_pending = True
+
+        def _run() -> None:
+            self._dirty_refresh_pending = False
+            self.refresh_dirty_indicator()
+
+        with contextlib.suppress(Exception):
+            self.root.after_idle(_run)
+
+    def refresh_dirty_indicator(self) -> None:
+        """Update window title and Save button badge to reflect unsaved configuration changes."""
+        if not getattr(self, '_gui_initialized', False):
+            return
+        dirty = self.has_unsaved_changes()
+        if self._last_dirty_indicator != dirty:
+            self._last_dirty_indicator = dirty
+            with contextlib.suppress(Exception):
+                self.root.title(f'{WINDOW_TITLE} *' if dirty else WINDOW_TITLE)
+        if hasattr(self, 'actions_panel') and hasattr(self.actions_panel, 'set_dirty_state'):
+            with contextlib.suppress(Exception):
+                self.actions_panel.set_dirty_state(dirty)
 
     def has_unsaved_changes(self) -> bool:
         """Check whether current GUI configuration has unsaved changes compared to the active profile."""
@@ -694,10 +755,29 @@ class Gui:
             logger.info('Application exit cancelled by user due to unsaved changes')
             return False
 
-    def button_action_switch_profile(self, profile_name: str, show_success_msg: bool = True) -> bool:
-        """Switch active configuration profile, updating GUI controls and internal state."""
+    def button_action_switch_profile(
+        self,
+        profile_name: str,
+        show_success_msg: bool = True,
+        prompt_unsaved: bool = False,
+    ) -> bool:
+        """Switch active configuration profile, optionally prompting to save unsaved changes first."""
         try:
             clean_name = sanitize_profile_name(profile_name)
+            if prompt_unsaved and clean_name != self.active_profile_name and self.has_unsaved_changes():
+                response = messagebox.askyesnocancel(
+                    'Unsaved Changes',
+                    f"You have unsaved changes in profile '{self.active_profile_name}'.\n\n"
+                    f"Do you want to save them before switching to '{clean_name}'?",
+                    parent=self.root,
+                )
+                if response is True:
+                    self.button_action_save_config(ask_confirmation=False)
+                elif response is None:
+                    if hasattr(self, 'actions_panel'):
+                        self.actions_panel.set_profiles(self.profile_manager.list_profiles(), self.active_profile_name)
+                    return False
+
             data = self.profile_manager.load_profile(clean_name)
             self._apply_config_vars_to_gui(data)
             self.active_profile_name = clean_name
@@ -1063,6 +1143,7 @@ class Gui:
     def button_action_schedule_sync(self):
         self.toggle_state_schedule = not self.toggle_state_schedule
         self.get_next_appointment()
+        self.schedule_dirty_indicator_refresh()
 
     def on_schedule_panel_toggled(self, active: bool):
         """Handle user toggling automated schedule directly in SchedulePanel."""
@@ -1073,6 +1154,7 @@ class Gui:
                     relief=TkinterCfgRelief.SUNKEN.value if active else TkinterCfgRelief.RAISED.value,
                     text='Schedule (ON)' if active else 'Schedule (OFF)',
                 )
+        self.schedule_dirty_indicator_refresh()
 
     def button_action_update_log_levels(self):
         self.text_logger.set_log_levels(self.log_levels.get())
@@ -1147,25 +1229,45 @@ class Gui:
 
             # If backend thread is in standby
             if self.backend_thread_status == BackendThreadStatus.STANDBY:
-                next_appointment = self.get_next_appointment()
-                if (
+                prev_appt = getattr(self, '_scheduled_next_appointment', None)
+                missed_catchup = (
                     self.toggle_state_schedule
-                    and next_appointment is not None
-                    and next_appointment != self.last_realized_sync
-                    and round_time_to_minutes(now) == round_time_to_minutes(next_appointment)
-                ):
+                    and prev_appt is not None
+                    and round_time_to_minutes(prev_appt) < round_time_to_minutes(now)
+                    and (now - prev_appt) <= datetime.timedelta(hours=12)
+                    and (
+                        self.last_realized_sync is None
+                        or round_time_to_minutes(self.last_realized_sync) < round_time_to_minutes(prev_appt)
+                    )
+                )
+                if missed_catchup and prev_appt is not None:
                     logger.info('-------------------------------------')
-                    logger.info('Initializing scheduled synchronization')
+                    logger.info(
+                        f'Catching up missed scheduled synchronization (scheduled for {prev_appt:%Y/%m/%d %H:%M})'
+                    )
                     self._current_run_trigger = 'schedule'
-                    self.call_backend_thread(also_sync=True, timestamp=next_appointment)
-
-                elif self.toggle_state_quick_compare:
-                    self._current_run_trigger = 'quick_compare'
-                    self.call_backend_thread(also_sync=False, timestamp=now)
-
-                elif self.toggle_state_sync_now:
-                    self._current_run_trigger = 'sync_now'
                     self.call_backend_thread(also_sync=True, timestamp=now)
+                    self.get_next_appointment()
+                else:
+                    next_appointment = self.get_next_appointment()
+                    if (
+                        self.toggle_state_schedule
+                        and next_appointment is not None
+                        and next_appointment != self.last_realized_sync
+                        and round_time_to_minutes(now) == round_time_to_minutes(next_appointment)
+                    ):
+                        logger.info('-------------------------------------')
+                        logger.info('Initializing scheduled synchronization')
+                        self._current_run_trigger = 'schedule'
+                        self.call_backend_thread(also_sync=True, timestamp=next_appointment)
+
+                    elif self.toggle_state_quick_compare:
+                        self._current_run_trigger = 'quick_compare'
+                        self.call_backend_thread(also_sync=False, timestamp=now)
+
+                    elif self.toggle_state_sync_now:
+                        self._current_run_trigger = 'sync_now'
+                        self.call_backend_thread(also_sync=True, timestamp=now)
 
             # If backend thread is running but a cancellation was requested
             elif self.backend_thread_status == BackendThreadStatus.RUNNING:
@@ -1626,6 +1728,18 @@ class Gui:
                 on_close_callback=result_event.set,
             )
             popup_holder['popup'] = popup
+            if self._current_run_trigger == 'schedule':
+                is_hidden = False
+                with contextlib.suppress(Exception):
+                    is_hidden = self.root.state() in ('withdrawn', 'iconic')
+                if is_hidden:
+                    with contextlib.suppress(Exception):
+                        self.root.notify(
+                            'Scheduled backup is waiting for your confirmation before synchronizing files. '
+                            'Click to review.',
+                            title='FastMirror - Action Required',
+                            on_click=self.root.show_window,
+                        )
 
         self.root.after(0, create_popup)
 
@@ -1657,6 +1771,7 @@ class Gui:
     def get_next_appointment(self) -> datetime.datetime | None:
         """Calculate and update the next scheduled backup appointment timestamp."""
         if not self.toggle_state_schedule:
+            self._scheduled_next_appointment = None
             self.text_var_next_appointment.set('Schedule is not activated')
             if self._gui_initialized:
                 self.update_tray_status()
@@ -1672,6 +1787,7 @@ class Gui:
             now=now,
             last_run=self.last_realized_sync,
         )
+        self._scheduled_next_appointment = next_appointment
 
         display_str = (
             next_appointment.strftime('%Y/%m/%d %H:%M:%S (%A)') if next_appointment is not None else 'No date found'

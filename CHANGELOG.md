@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 The version is centrally maintained in `pyproject.toml`.
 
+## [1.5.7] - 2026-11-27
+
+### Added
+- **Dirty Profile Indicator & Switch Confirmation (`gui/gui.py`, `gui/components/actions_panel.py`, `gui/components/paths_panel.py`)**:
+  - Added live unsaved-changes indication in the window title (`*`) and `Save *` button badge as settings are edited.
+  - Added a `Save / Discard / Cancel` prompt when switching profiles via the combobox dropdown while edits are unsaved.
+- **Schedule Reliability UX (`gui/gui.py`)**:
+  - Added missed-appointment catch-up (within a 12-hour window) in `backend_watchdog` when waking from system sleep or standby.
+  - Added a system tray notification when a scheduled run pauses on action confirmation while minimized or withdrawn to tray.
+
 ## [1.5.6] - 2026-11-27
 
 ### Changed
