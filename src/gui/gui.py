@@ -4,7 +4,9 @@ import json
 import os
 import queue
 import threading
+import time
 import tkinter as tk
+from collections.abc import Callable
 from logging import LogRecord
 from pathlib import Path
 from tkinter import messagebox, ttk
@@ -46,6 +48,8 @@ from utils.volume import find_drive_by_serial, get_volume_info
 class Gui:
     """Main application orchestrator coordinating GUI panels, scheduler watchdogs, and backend execution."""
 
+    PROGRESS_MIN_INTERVAL_SEC = 0.04
+
     def __init__(self, config_path: str | None = None, profile_name: str | None = None):
         # Initialize GUI window
         self.root = TrayableTk()
@@ -73,6 +77,13 @@ class Gui:
         self._last_tray_state: tuple[str, str] | None = None
         self._build_mirror_confirmed: bool = False
         self._last_saved_config_vars: dict[str, Any] | None = None
+        self._progress_lock = threading.Lock()
+        self._progress_generation: int = 0
+        self._last_progress_dispatch_ts: float = 0.0
+        self._last_progress_phase: str = ''
+        self._pending_progress_fn: tuple[int, Callable[[], None]] | None = None
+        self._progress_flush_queued: bool = False
+        self._progress_timer_scheduled: bool = False
 
         # Tkinter control variables
         self.toggle_auto_scroll = tk.BooleanVar(master=self.root, value=True)
@@ -1331,36 +1342,6 @@ class Gui:
     ):
         mirror = MirrorDatabase(exclusions=exclusions)
 
-        def _on_scan_progress(action: str, current: int, total: int, current_path: str):
-            if self._cancel_event.is_set():
-                return
-            if action == 'Comparing':
-                if hasattr(self, 'telemetry_bar'):
-                    self.root.after(
-                        0,
-                        lambda: self.telemetry_bar.set_indeterminate('Comparing and analyzing files...'),
-                    )
-                if hasattr(self, 'taskbar'):
-                    self.root.after(0, self.taskbar.set_indeterminate)
-            else:
-                if hasattr(self, 'telemetry_bar'):
-
-                    def _update_telemetry(a=action, c=current, t=total, cp=current_path):
-                        self.telemetry_bar.set_determinate(
-                            action=a,
-                            current=c,
-                            total=t,
-                            current_file=cp,
-                        )
-
-                    self.root.after(0, _update_telemetry)
-                if hasattr(self, 'taskbar'):
-
-                    def _update_taskbar(c=current, t=total):
-                        self.taskbar.set_determinate(c, t)
-
-                    self.root.after(0, _update_taskbar)
-
         has_error = False
         try:
             if hasattr(self, 'telemetry_bar'):
@@ -1385,7 +1366,7 @@ class Gui:
                 use_mirror=use_mirror,
                 increment_mirror=not build_mirror,
                 rebuild_mirror=build_mirror,
-                progress_callback=_on_scan_progress,
+                progress_callback=self._report_scan_progress,
                 cancel_requested=self._cancel_event,
             )
 
@@ -1394,30 +1375,6 @@ class Gui:
                 return
 
             if also_sync:
-
-                def _on_sync_progress(
-                    action: str,
-                    current: int,
-                    total: int,
-                    bytes_transferred: int,
-                    current_file: str,
-                    speed: str,
-                ):
-                    def _update_telemetry() -> None:
-                        if hasattr(self, 'telemetry_bar'):
-                            self.telemetry_bar.set_determinate(
-                                action=action,
-                                current=current,
-                                total=total,
-                                bytes_transferred=bytes_transferred,
-                                current_file=current_file,
-                                speed=speed,
-                            )
-                        if hasattr(self, 'taskbar'):
-                            self.taskbar.set_determinate(current, total)
-
-                    self.root.after(0, _update_telemetry)
-
                 self._active_sync = SyncDirs(
                     files_to_copy=compare.files_to_copy,
                     files_to_move=compare.files_to_move,
@@ -1428,7 +1385,7 @@ class Gui:
                     default_actions=default_actions,
                     increment_mirror=not build_mirror,
                     confirm_sync=confirm_sync,
-                    progress_callback=_on_sync_progress,
+                    progress_callback=self._report_sync_progress,
                     cancel_requested=self._cancel_event,
                     confirm_callback=self._confirm_sync_actions,
                 )
@@ -1510,6 +1467,7 @@ class Gui:
                 self.root.after(0, self.taskbar.set_error)
             raise
         finally:
+            self._clear_pending_progress()
             self._active_sync = None
             if hasattr(self, 'telemetry_bar'):
                 self.root.after(0, lambda: self.telemetry_bar.reset('Ready'))
@@ -1522,6 +1480,128 @@ class Gui:
                 self.root.after(0, lambda: setattr(self, '_build_mirror_confirmed', False))
 
         logger.debug('Processing thread was properly closed')
+
+    def _clear_pending_progress(self) -> None:
+        """Invalidate any queued UI progress updates so stale callbacks cannot overwrite standby state."""
+        with self._progress_lock:
+            self._progress_generation += 1
+            self._pending_progress_fn = None
+            self._last_progress_phase = ''
+            self._last_progress_dispatch_ts = 0.0
+
+    def _flush_pending_progress(self, from_timer: bool = False) -> None:
+        """Execute the most recent coalesced progress update on the Tk main thread."""
+        with self._progress_lock:
+            if from_timer:
+                self._progress_timer_scheduled = False
+            else:
+                self._progress_flush_queued = False
+            pending = self._pending_progress_fn
+            self._pending_progress_fn = None
+            current_gen = self._progress_generation
+
+        if pending is None:
+            return
+        gen, fn = pending
+        if gen == current_gen:
+            with contextlib.suppress(Exception):
+                fn()
+
+    def _dispatch_throttled_progress(
+        self,
+        phase_key: str,
+        apply_fn: Callable[[], None],
+        *,
+        force: bool = False,
+    ) -> None:
+        """Coalesce high-frequency worker progress updates to ~25 FPS while flushing milestones."""
+        schedule_immediate = False
+        schedule_timer = False
+        now = time.monotonic()
+
+        with self._progress_lock:
+            self._pending_progress_fn = (self._progress_generation, apply_fn)
+            phase_changed = phase_key != self._last_progress_phase
+            elapsed = now - self._last_progress_dispatch_ts
+            if force or phase_changed or elapsed >= self.PROGRESS_MIN_INTERVAL_SEC:
+                self._last_progress_dispatch_ts = now
+                self._last_progress_phase = phase_key
+                if not self._progress_flush_queued:
+                    self._progress_flush_queued = True
+                    schedule_immediate = True
+            elif not self._progress_flush_queued and not self._progress_timer_scheduled:
+                self._progress_timer_scheduled = True
+                schedule_timer = True
+
+        if schedule_immediate:
+            with contextlib.suppress(Exception):
+                self.root.after(0, self._flush_pending_progress)
+        elif schedule_timer:
+            delay_ms = max(1, int(self.PROGRESS_MIN_INTERVAL_SEC * 1000))
+            with contextlib.suppress(Exception):
+                self.root.after(delay_ms, lambda: self._flush_pending_progress(from_timer=True))
+
+    def _report_scan_progress(self, action: str, current: int, total: int, current_path: str) -> None:
+        if self._cancel_event.is_set():
+            return
+        if action == 'Comparing':
+
+            def _apply_comparing() -> None:
+                if hasattr(self, 'telemetry_bar'):
+                    self.telemetry_bar.set_indeterminate('Comparing and analyzing files...')
+                if hasattr(self, 'taskbar'):
+                    self.taskbar.set_indeterminate()
+
+            self._dispatch_throttled_progress('scan:Comparing', _apply_comparing, force=True)
+            return
+
+        def _apply_scan() -> None:
+            if hasattr(self, 'telemetry_bar'):
+                self.telemetry_bar.set_determinate(
+                    action=action,
+                    current=current,
+                    total=total,
+                    current_file=current_path,
+                )
+            if hasattr(self, 'taskbar'):
+                self.taskbar.set_determinate(current, total)
+
+        self._dispatch_throttled_progress(
+            f'scan:{action}',
+            _apply_scan,
+            force=(total > 0 and current >= total),
+        )
+
+    def _report_sync_progress(
+        self,
+        action: str,
+        current: int,
+        total: int,
+        bytes_transferred: int,
+        current_file: str,
+        speed: str,
+    ) -> None:
+        if self._cancel_event.is_set():
+            return
+
+        def _apply_sync() -> None:
+            if hasattr(self, 'telemetry_bar'):
+                self.telemetry_bar.set_determinate(
+                    action=action,
+                    current=current,
+                    total=total,
+                    bytes_transferred=bytes_transferred,
+                    current_file=current_file,
+                    speed=speed,
+                )
+            if hasattr(self, 'taskbar'):
+                self.taskbar.set_determinate(current, total)
+
+        self._dispatch_throttled_progress(
+            f'sync:{action}',
+            _apply_sync,
+            force=(total > 0 and current >= total),
+        )
 
     def _confirm_sync_actions(
         self,

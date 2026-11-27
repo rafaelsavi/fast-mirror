@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 The version is centrally maintained in `pyproject.toml`.
 
+## [1.5.6] - 2026-11-27
+
+### Changed
+- **Throttled Telemetry & Taskbar Updates (`gui/gui.py`)**:
+  - Coalesced worker scan and sync progress dispatches into a single combined `TelemetryBar` + `TaskbarProgress` UI callback capped at ~25 FPS (`40 ms` interval), while always flushing phase transitions and final items immediately.
+  - Added generation-guarded cleanup (`_clear_pending_progress`) in `backend_thread`'s `finally` block so stale delayed progress callbacks never overwrite the `Ready` state.
+
 ## [1.5.5] - 2026-11-27
 
 ### Changed

@@ -2646,3 +2646,49 @@ def test_immediate_sync_and_compare_dispatch_without_watchdog(tmp_path, monkeypa
         assert gui._current_run_trigger == 'quick_compare'
     finally:
         gui.root.destroy()
+
+
+def test_progress_updates_throttled_and_coalesced(monkeypatch):
+    """Verify 1,000 rapid worker progress callbacks coalesce cleanly while delivering final state."""
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        root.destroy()
+    except tk.TclError:
+        pytest.skip('Tkinter display not available')
+
+    from gui.gui import Gui
+
+    monkeypatch.setattr(tk.Tk, 'mainloop', lambda self: None)
+    monkeypatch.setattr(Gui, 'load_config', lambda self: None)
+    monkeypatch.setattr(Gui, 'backend_watchdog', lambda self: None)
+    monkeypatch.setattr(Gui, 'log_queue_watchdog', lambda self: None)
+
+    gui = Gui()
+    try:
+        orig_after = gui.root.after
+        after_calls: list[int | str] = []
+
+        def counting_after(ms, func=None, *args):
+            after_calls.append(ms)
+            return orig_after(ms, func, *args)
+
+        monkeypatch.setattr(gui.root, 'after', counting_after)
+
+        for idx in range(1, 1001):
+            gui._report_sync_progress('copy', idx, 1000, idx * 1024, f'photo_{idx}.jpg', '12.50MB/s')
+
+        assert len(after_calls) <= 15
+
+        gui.root.update()
+        assert '1,000 of 1,000 (100.0%)' in gui.telemetry_bar.lbl_status.cget('text')
+        assert 'photo_1000.jpg' in gui.telemetry_bar._current_file
+
+        # Clearing pending progress prevents stale updates from overwriting standby state
+        gui._report_sync_progress('copy', 10, 1000, 10240, 'stale.jpg', '1.00MB/s')
+        gui._clear_pending_progress()
+        gui.telemetry_bar.reset('Ready')
+        gui.root.update()
+        assert gui.telemetry_bar.lbl_status.cget('text') == 'Ready'
+    finally:
+        gui.root.destroy()
