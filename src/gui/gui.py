@@ -1146,15 +1146,8 @@ class Gui:
         delay = 1000 if self.backend_thread_status == BackendThreadStatus.STANDBY else 250
         self.root.after(delay, self.backend_watchdog)
 
-    def call_backend_thread(self, also_sync: bool, timestamp: datetime.datetime):
-        self.last_realized_sync = timestamp
-        all_dirs = self.entry_paths.get_as_dir_pairs(resolve_relocation=False)
-        if not all_dirs:
-            logger.warning('No valid directory pairs configured. Please add at least one path pair.')
-            self.backend_thread_status = BackendThreadStatus.STANDBY
-            return
-
-        # Pre-flight check each pair for reachability, volume mismatch, or disconnection
+    def _resolve_reachable_dirs(self, all_dirs: list[DirectoryPair]) -> list[DirectoryPair]:
+        """Resolve volume relocations and filter out unreachable directory pairs (runs on worker thread)."""
         dirs: list[DirectoryPair] = []
         for d in all_dirs:
             if d.source_serial:
@@ -1223,9 +1216,13 @@ class Gui:
                 continue
 
             dirs.append(d)
+        return dirs
 
-        if not dirs:
-            logger.warning('No reachable directory pairs available for synchronization.')
+    def call_backend_thread(self, also_sync: bool, timestamp: datetime.datetime):
+        self.last_realized_sync = timestamp
+        all_dirs = self.entry_paths.get_as_dir_pairs(resolve_relocation=False)
+        if not all_dirs:
+            logger.warning('No valid directory pairs configured. Please add at least one path pair.')
             self.backend_thread_status = BackendThreadStatus.STANDBY
             return
 
@@ -1269,7 +1266,7 @@ class Gui:
             cancel_event=self._cancel_event,
             args=(
                 also_sync,
-                dirs,
+                all_dirs,
                 exclusions,
                 comparison_method,
                 save_report,
@@ -1329,9 +1326,17 @@ class Gui:
         has_error = False
         try:
             if hasattr(self, 'telemetry_bar'):
-                self.root.after(0, lambda: self.telemetry_bar.set_indeterminate('Scanning and comparing files...'))
+                self.root.after(0, lambda: self.telemetry_bar.set_indeterminate('Verifying storage targets...'))
             if hasattr(self, 'taskbar'):
                 self.root.after(0, self.taskbar.set_indeterminate)
+
+            dirs = self._resolve_reachable_dirs(dirs)
+            if not dirs:
+                logger.warning('No reachable directory pairs available for synchronization.')
+                return
+
+            if hasattr(self, 'telemetry_bar'):
+                self.root.after(0, lambda: self.telemetry_bar.set_indeterminate('Scanning and comparing files...'))
 
             compare = CompareDirs(
                 mirror=mirror,

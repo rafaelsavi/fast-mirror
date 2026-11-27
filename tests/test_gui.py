@@ -2547,3 +2547,60 @@ def test_probe_single_target_unc_missing_subfolder(monkeypatch):
     assert health.is_online is True
     assert health.warning == 'Target folder will be created on sync'
     assert health.free_bytes == 50 * 1024**3
+
+
+def test_paths_panel_and_call_backend_thread_zero_main_thread_io(monkeypatch):
+    """Verify badge updates and call_backend_thread perform no UNC/disk I/O on the Tk main thread."""
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        root.destroy()
+    except tk.TclError:
+        pytest.skip('Tkinter display not available')
+
+    import datetime
+
+    from gui.gui import Gui
+
+    monkeypatch.setattr(tk.Tk, 'mainloop', lambda self: None)
+    monkeypatch.setattr(Gui, 'load_config', lambda self: None)
+    monkeypatch.setattr(Gui, 'backend_watchdog', lambda self: None)
+    monkeypatch.setattr(Gui, 'log_queue_watchdog', lambda self: None)
+
+    gui = Gui()
+    try:
+        unc_src = r'\\offline-nas\share\source'
+        unc_tgt = r'\\offline-nas\share\target'
+
+        real_isdir = os.path.isdir
+        real_exists = os.path.exists
+        unc_io_calls: list[str] = []
+
+        def guarded_isdir(path):
+            if str(path).startswith(r'\\offline-nas'):
+                unc_io_calls.append(f'isdir:{path}')
+            return real_isdir(path)
+
+        def guarded_exists(path):
+            if str(path).startswith(r'\\offline-nas'):
+                unc_io_calls.append(f'exists:{path}')
+            return real_exists(path)
+
+        monkeypatch.setattr(os.path, 'isdir', guarded_isdir)
+        monkeypatch.setattr(os.path, 'exists', guarded_exists)
+
+        gui.entry_paths.set([(unc_src, unc_tgt)])
+        assert gui.paths_panel.lbl_pair_count.cget('text') == '1 configured'
+
+        monkeypatch.setattr('gui.worker_thread.WorkerThread.start', lambda self: None)
+        gui.call_backend_thread(also_sync=False, timestamp=datetime.datetime.now())
+
+        assert unc_io_calls == []
+        assert gui.backend_thread_holder is not None
+
+        # Pre-flight resolution on the worker filters out the unreachable UNC share cleanly
+        resolved = gui._resolve_reachable_dirs(gui.entry_paths.get_as_dir_pairs(resolve_relocation=False))
+        assert resolved == []
+        assert len(unc_io_calls) >= 1
+    finally:
+        gui.root.destroy()

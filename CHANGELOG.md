@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 The version is centrally maintained in `pyproject.toml`.
 
+## [1.5.4] - 2026-11-27
+
+### Changed
+- **Main-Thread UI Responsiveness (`gui/gui.py`, `gui/components/paths_panel.py`)**:
+  - Moved blocking volume-serial relocation and source/target directory/SMB reachability checks out of `Gui.call_backend_thread()` into `Gui._resolve_reachable_dirs()` running on the background `WorkerThread`.
+  - Updated `PathsPanel._update_pair_stats()`, `_remove_single_pair()`, and `open_selected_folder()` fallback to use zero-I/O `get_configured_pairs()`.
+
 ## [1.5.3] - 2026-11-27
 
 ### Added

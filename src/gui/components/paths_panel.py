@@ -152,11 +152,11 @@ class PathsPanel(ttk.LabelFrame):
         self._update_pair_stats()
 
     def _update_pair_stats(self):
-        """Update the directory pair count badge."""
+        """Update the directory pair count badge without blocking main-thread disk or SMB I/O."""
         if not hasattr(self, 'lbl_pair_count') or not hasattr(self, 'entry_paths'):
             return
-        pairs = self.entry_paths.get_raw_pairs()
-        valid_count = sum(1 for s, t, _ in pairs if s and t)
+        pairs = self.entry_paths.get_configured_pairs()
+        valid_count = len(pairs)
         if valid_count > 0:
             self.lbl_pair_count.set_variant('info', text=f'{valid_count} configured', is_bold=True)
         else:
@@ -252,7 +252,7 @@ class PathsPanel(ttk.LabelFrame):
         self._update_pair_stats()
 
     def _remove_single_pair(self, source: str, target: str):
-        pairs = [(s, t) for s, t, _ in self.entry_paths.get_raw_pairs() if s and t]
+        pairs = self.entry_paths.get_configured_pairs()
         remaining = [p for p in pairs if not (p[0] == source and p[1] == target)]
         self.entry_paths.set(remaining)
         self._update_pair_stats()
@@ -279,8 +279,8 @@ class PathsPanel(ttk.LabelFrame):
                     target_to_open = source
             elif os.path.exists(line_text.strip('"\'')):
                 target_to_open = line_text.strip('"\'')
-            elif self.entry_paths.get():
-                first_src, first_tgt = self.entry_paths.get()[0]
+            elif configured := self.entry_paths.get_configured_pairs():
+                first_src, first_tgt = configured[0]
                 target_to_open = first_tgt if os.path.exists(first_tgt) else first_src
 
         if target_to_open and os.path.exists(target_to_open):
