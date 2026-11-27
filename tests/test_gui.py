@@ -388,10 +388,17 @@ def test_log_panel_export_and_open_folder(tmp_path, monkeypatch):
 
     # Test export_log
     export_file = tmp_path / 'exported_log.txt'
-    monkeypatch.setattr(filedialog, 'asksaveasfilename', lambda **kwargs: str(export_file))
+    dialog_kwargs: list[dict] = []
+
+    def _fake_asksaveasfilename(**kwargs):
+        dialog_kwargs.append(kwargs)
+        return str(export_file)
+
+    monkeypatch.setattr(filedialog, 'asksaveasfilename', _fake_asksaveasfilename)
     monkeypatch.setattr(messagebox, 'showinfo', lambda *args: None)
     log_panel.export_log()
 
+    assert dialog_kwargs and dialog_kwargs[0].get('initialfile', '').startswith('fastmirror_log_')
     assert export_file.is_file()
     assert 'exported log test line' in export_file.read_text(encoding='utf-8')
 

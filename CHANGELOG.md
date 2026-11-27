@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 The version is centrally maintained in `pyproject.toml`.
 
+## [1.5.3] - 2026-11-27
+
+### Added
+- **Symlink & Junction Skip Reporting (`core/file.py`)**:
+  - Updated `CstmPath.get_from_dir` to detect skipped symbolic links and NTFS junctions, log individual entries at `DEBUG`, and emit a per-directory `WARNING` summary when links are skipped.
+
+### Changed
+- **Legacy Cleanup (`gui/components/log_panel.py`, `utils/constants.py`)**:
+  - Updated the default exported log filename to `fastmirror_log_<timestamp>.txt`, updated the fallback version sentinel in `utils/constants.py`, and removed stale `src/automatic_backup.egg-info` packaging metadata.
+
 ## [1.5.2] - 2026-11-27
 
 ### Added

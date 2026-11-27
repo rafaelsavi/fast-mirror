@@ -70,7 +70,7 @@ def _read_app_version() -> str:
     except Exception:
         pass
 
-    return '1.4.1'
+    return '0.0.0'
 
 
 APP_VERSION = _read_app_version()

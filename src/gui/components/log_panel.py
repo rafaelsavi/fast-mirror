@@ -287,7 +287,7 @@ class LogPanel(ttk.LabelFrame):
             return
 
         timestamp = datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
-        default_filename = f'automatic_backup_log_{timestamp}.txt'
+        default_filename = f'fastmirror_log_{timestamp}.txt'
         dest = filedialog.asksaveasfilename(
             title='Export Log to File',
             initialfile=default_filename,

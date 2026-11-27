@@ -168,6 +168,7 @@ class CstmPath(Path):
             return all_paths
 
         stack = [base_path]
+        skipped_links = 0
 
         while stack:
             curr_dir = stack.pop()
@@ -184,6 +185,14 @@ class CstmPath(Path):
                         rel_posix = rel_entry.as_posix()
 
                         try:
+                            is_junction_fn = getattr(entry, 'is_junction', None)
+                            is_reparse = entry.is_symlink() or (callable(is_junction_fn) and is_junction_fn())
+                            if is_reparse:
+                                if not (spec.match_file(rel_posix) or spec.match_file(rel_posix + '/')):
+                                    skipped_links += 1
+                                    logger.debug(f"Skipping symlink or junction: '{entry.path}'")
+                                continue
+
                             if entry.is_dir(follow_symlinks=False):
                                 # Skip directory if excluded by pattern
                                 if not (spec.match_file(rel_posix) or spec.match_file(rel_posix + '/')):
@@ -198,6 +207,9 @@ class CstmPath(Path):
                             continue
             except (PermissionError, FileNotFoundError, OSError) as e:
                 logger.warning(f"Could not scan directory '{curr_dir}': {e}")
+
+        if skipped_links > 0:
+            logger.warning(f"Skipped {skipped_links:,} symlink(s)/junction(s) while scanning '{dir_path}'.")
 
         logger.info(
             f"Finished scanning '{dir_path}' with {len(all_paths):,} files in {format_elapsed_time(start_time)}."

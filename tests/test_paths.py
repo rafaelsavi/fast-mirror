@@ -212,3 +212,44 @@ def test_entry_paths_quote_handling(tmp_path):
     assert parsed_single is not None
     assert parsed_single[0] == os.path.realpath(str(source))
     assert parsed_single[1] == os.path.realpath(str(target))
+
+
+def test_scan_skips_and_reports_junctions_or_symlinks(tmp_path):
+    """Verify directory scanning skips symlinks/junctions safely and logs a summary warning."""
+    import logging
+
+    from core.file import CstmPath
+    from utils.logger import logger
+
+    scan_root = tmp_path / 'ScanRoot'
+    scan_root.mkdir()
+    (scan_root / 'real.txt').write_text('real')
+
+    linked_target = tmp_path / 'LinkedTarget'
+    linked_target.mkdir()
+    (linked_target / 'secret.txt').write_text('inside-link')
+
+    link_path = scan_root / 'link_dir'
+    if sys.platform == 'win32':
+        import _winapi
+
+        _winapi.CreateJunction(str(linked_target), str(link_path))
+    else:
+        os.symlink(linked_target, link_path, target_is_directory=True)
+
+    records: list[logging.LogRecord] = []
+
+    class _ListHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    handler = _ListHandler(level=logging.DEBUG)
+    logger.logger.addHandler(handler)
+    try:
+        scanned = CstmPath.get_from_dir(scan_root, exclude=[])
+    finally:
+        logger.logger.removeHandler(handler)
+
+    names = sorted(p.name for p in scanned)
+    assert names == ['real.txt']
+    assert any('Skipped 1 symlink(s)/junction(s)' in r.getMessage() and r.levelno == logging.WARNING for r in records)
