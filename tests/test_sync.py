@@ -986,3 +986,75 @@ def test_content_comparison_bypasses_stale_mirror_cache(tmp_path):
     copied_names = sorted(src.name for src, _ in compare.files_to_copy)
     assert copied_names == ['a.bin', 'b.bin']
     assert len(compare.compare_error_files) == 0
+
+
+def test_backend_has_no_gui_or_tkinter_imports():
+    """Verify core.backend remains completely decoupled from tkinter and gui modules."""
+    import ast
+    from pathlib import Path
+
+    backend_path = Path(__file__).resolve().parent.parent / 'src' / 'core' / 'backend.py'
+    tree = ast.parse(backend_path.read_text(encoding='utf-8'))
+
+    forbidden_roots = ('tkinter', 'gui')
+    top_level_imports: list[str] = []
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split('.')[0] in forbidden_roots:
+                    top_level_imports.append(alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.module.split('.')[0] in forbidden_roots:
+            top_level_imports.append(node.module)
+
+    assert top_level_imports == []
+
+
+def test_sync_dirs_headless_confirm_callback(tmp_path):
+    """Verify SyncDirs can run confirmation headlessly via confirm_callback without root_gui."""
+    source_dir = tmp_path / 'Source'
+    target_dir = tmp_path / 'Target'
+    source_dir.mkdir()
+    target_dir.mkdir()
+
+    f1 = source_dir / 'keep.txt'
+    f2 = source_dir / 'skip.txt'
+    f1.write_text('keep')
+    f2.write_text('skip')
+
+    mirror = MirrorDatabase(path=str(tmp_path / 'mirror.db'))
+    dirs = [DirectoryPair(source=str(source_dir), target=str(target_dir))]
+    compare = CompareDirs(mirror=mirror, dirs=dirs, exclusions=[])
+
+    # 1. Cancelled via callback -> zero files copied
+    cancelled_sync = SyncDirs(
+        files_to_copy=compare.files_to_copy,
+        files_to_move=compare.files_to_move,
+        files_to_delete=compare.files_to_delete,
+        mirror=mirror,
+        root_gui=None,
+        dirs=dirs,
+        confirm_sync=True,
+        confirm_callback=lambda *_: (False, [], [], []),
+    )
+    assert cancelled_sync.files_copied == []
+    assert not (target_dir / 'keep.txt').exists()
+
+    # 2. Proceed via callback with filtered file selection -> only 'keep.txt' copied
+    def approve_only_keep(to_copy, to_move, to_delete, defaults):
+        selected = [(str(s), str(t)) for s, t in to_copy if s.name == 'keep.txt']
+        return True, selected, [], []
+
+    approved_sync = SyncDirs(
+        files_to_copy=compare.files_to_copy,
+        files_to_move=compare.files_to_move,
+        files_to_delete=compare.files_to_delete,
+        mirror=mirror,
+        root_gui=None,
+        dirs=dirs,
+        confirm_sync=True,
+        confirm_callback=approve_only_keep,
+    )
+    assert len(approved_sync.files_copied) == 1
+    assert approved_sync.files_copied[0][1] is True
+    assert (target_dir / 'keep.txt').exists()
+    assert not (target_dir / 'skip.txt').exists()

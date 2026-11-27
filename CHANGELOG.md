@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 The version is centrally maintained in `pyproject.toml`.
 
+## [1.5.1] - 2026-11-27
+
+### Changed
+- **Backend Decoupling (`core/backend.py`, `utils/utils.py`, `gui/gui.py`, `gui/widgets.py`)**:
+  - Moved the `Action` enum into `src/utils/utils.py` (with backward-compatible re-export in `src/gui/widgets.py`) and removed top-level `tkinter` and `gui` imports from `src/core/backend.py`.
+  - Added an injectable `confirm_callback` parameter to `SyncDirs` (wired from `Gui._confirm_sync_actions`) so synchronization runs cleanly headlessly without requiring a Tkinter root window.
+
 ## [1.5.0] - 2026-11-20
 
 ### Added

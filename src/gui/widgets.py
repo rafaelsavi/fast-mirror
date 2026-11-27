@@ -4,13 +4,12 @@ import subprocess
 import time
 import tkinter as tk
 from collections.abc import Callable
-from enum import Enum
 from tkinter.scrolledtext import ScrolledText
 
 from gui.enums import TkinterCfgState
 from gui.theme import BADGE_PALETTES, FILTER_BTN_PALETTES
 from utils.logger import logger
-from utils.utils import DirectoryPair, StorageRoot, sanitize_path
+from utils.utils import Action, DirectoryPair, StorageRoot, sanitize_path
 from utils.volume import find_drive_by_serial, get_volume_info, split_path_root
 
 
@@ -429,27 +428,6 @@ class EntryTimes(ScrolledText):
             return False
         else:
             return True
-
-
-class Action(Enum):
-    COPY = 'copy'
-    MOVE = 'move'
-    DELETE = 'delete'
-
-    @classmethod
-    def get_options(cls) -> list['Action']:
-        return list(cls.__members__.values())
-
-    @classmethod
-    def get_options_str(cls) -> list[str]:
-        return [action.value for action in cls.get_options()]
-
-    @classmethod
-    def from_str(cls, value: str) -> 'Action':
-        if value.upper() in cls.__members__:
-            return cls.__members__[value.upper()]
-        else:
-            raise ValueError(f'Invalid {cls.__name__} value: {value}. Must be one of {list(cls.__members__.keys())}.')
 
 
 class DefaultActions:

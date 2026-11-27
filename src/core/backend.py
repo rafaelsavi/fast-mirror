@@ -5,7 +5,6 @@ import inspect
 import os
 import threading
 import time
-import tkinter as tk
 from collections import Counter
 from collections.abc import Callable
 from copy import copy
@@ -24,10 +23,9 @@ from core.path_resolver import (
     _to_path,
     get_dirs_from_path,
 )
-from gui.confirmation_popup import ActionSelection
-from gui.widgets import Action
 from utils.logger import logger
 from utils.utils import (
+    Action,
     CompareMethod,
     DirectoryPair,
     check_length,
@@ -36,6 +34,9 @@ from utils.utils import (
     get_size,
     log_progress,
 )
+
+# Lazily populated or monkeypatched in GUI tests without coupling core.backend to tkinter
+ActionSelection: Any = None
 
 __all__ = [
     'CompareDirs',
@@ -490,12 +491,20 @@ class SyncDirs:
         backoff_factor: float = 2.0,
         progress_callback: Callable[[str, int, int, int, str, str], None] | None = None,
         cancel_requested: threading.Event | None = None,
+        confirm_callback: (
+            Callable[
+                [list[tuple[CstmPath, CstmPath]], list[tuple[CstmPath, CstmPath]], list[CstmPath], list[Action]],
+                tuple[bool, list[tuple[str, str]], list[tuple[str, str]], list[str]],
+            ]
+            | None
+        ) = None,
     ):
         logger.info('---------------------------')
         logger.info('Initializing synchronization')
 
         # Input variables
         self.root_gui = root_gui
+        self.confirm_callback = confirm_callback
         self.mirror = mirror
         self.increment_mirror = increment_mirror
         self.dirs = dirs
@@ -523,11 +532,29 @@ class SyncDirs:
             return
 
         if confirm_sync:
-            if self.root_gui is None:
-                raise ValueError('Cannot confirm sync without a valid root_gui')
-            if not self.open_confirmation_popup():
-                logger.info('Synchronization canceled by user. Mirror cache for target directories remains up-to-date.')
-                return
+            if self.confirm_callback is not None:
+                proceed, req_copy, req_move, req_del = self.confirm_callback(
+                    self.files_available_to_copy,
+                    self.files_available_to_move,
+                    self.files_available_to_delete,
+                    self.default_actions,
+                )
+                if not proceed:
+                    logger.info(
+                        'Synchronization canceled by user. Mirror cache for target directories remains up-to-date.'
+                    )
+                    return
+                self.files_requested_to_copy = req_copy
+                self.files_requested_to_move = req_move
+                self.files_requested_to_delete = req_del
+            else:
+                if self.root_gui is None:
+                    raise ValueError('Cannot confirm sync without a valid root_gui')
+                if not self.open_confirmation_popup():
+                    logger.info(
+                        'Synchronization canceled by user. Mirror cache for target directories remains up-to-date.'
+                    )
+                    return
         else:
             if Action.COPY in self.default_actions:
                 self.files_requested_to_copy = [(str(f1), str(f2)) for f1, f2 in self.files_available_to_copy]
@@ -566,11 +593,17 @@ class SyncDirs:
         self.print_errors()
 
     def open_confirmation_popup(self):
+        popup_cls = ActionSelection
+        if popup_cls is None:
+            from gui.confirmation_popup import ActionSelection as gui_action_selection
+
+            popup_cls = gui_action_selection
+
         result_event = threading.Event()
-        popup_holder: dict[str, ActionSelection] = {}
+        popup_holder: dict[str, Any] = {}
 
         def create_popup():
-            popup = ActionSelection(
+            popup = popup_cls(
                 self.root_gui,
                 self.files_available_to_copy,
                 self.files_available_to_move,
@@ -925,7 +958,7 @@ if __name__ == '__main__':
         files_to_move=compare_dirs.files_to_move,
         files_to_delete=compare_dirs.files_to_delete,
         mirror=compare_dirs.mirror,
-        root_gui=tk.Tk(),
         dirs=compare_dirs.dirs,
         default_actions=Action.get_options(),
+        confirm_sync=False,
     )

@@ -17,6 +17,26 @@ class CompareMethod(Enum):
     CONTENT = 'content'
 
 
+class Action(Enum):
+    COPY = 'copy'
+    MOVE = 'move'
+    DELETE = 'delete'
+
+    @classmethod
+    def get_options(cls) -> list[Action]:
+        return list(cls.__members__.values())
+
+    @classmethod
+    def get_options_str(cls) -> list[str]:
+        return [action.value for action in cls.get_options()]
+
+    @classmethod
+    def from_str(cls, value: str) -> Action:
+        if value.upper() in cls.__members__:
+            return cls.__members__[value.upper()]
+        raise ValueError(f'Invalid {cls.__name__} value: {value}. Must be one of {list(cls.__members__.keys())}.')
+
+
 @dataclass
 class StorageRoot:
     """Represents a configured storage root (local drive, USB drive, or remote share)."""
