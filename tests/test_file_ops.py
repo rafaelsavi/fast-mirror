@@ -409,3 +409,62 @@ def test_robust_copy_reconciles_existing_target_dir_case(tmp_path):
     assert 'myphotos' not in os.listdir(tmp_path / 'Tgt')
     assert desired_tgt_file.is_file()
     assert desired_tgt_file.read_text() == 'pic data'
+
+
+def test_robust_copy_chunked_progress_and_metadata(tmp_path):
+    """Verify large/chunked robust_copy reports intra-file byte progress and preserves mtime."""
+    source = tmp_path / 'large.bin'
+    target = tmp_path / 'out' / 'large.bin'
+    payload = b'ABCDEFGH' * (32 * 1024)  # 256 KiB
+    source.write_bytes(payload)
+    fixed_mtime = 1_700_000_000.0
+    os.utime(source, (fixed_mtime, fixed_mtime))
+
+    progress_updates: list[tuple[int, int]] = []
+    robust_copy(
+        source,
+        target,
+        chunk_threshold=0,
+        chunk_size=64 * 1024,
+        progress_callback=lambda copied, total: progress_updates.append((copied, total)),
+    )
+
+    assert target.read_bytes() == payload
+    assert abs(os.path.getmtime(target) - fixed_mtime) < 1.0
+    assert len(progress_updates) >= 4
+    assert progress_updates[-1] == (len(payload), len(payload))
+    assert all(progress_updates[idx][0] < progress_updates[idx + 1][0] for idx in range(len(progress_updates) - 1))
+    assert not (tmp_path / 'out' / 'large.bin.tmp').exists()
+
+
+def test_robust_copy_chunked_cancel_cleans_up_without_retry(tmp_path, monkeypatch):
+    """Verify mid-file cancel_event interrupts robust_copy immediately and leaves target/temp clean."""
+    import threading
+
+    source = tmp_path / 'big.bin'
+    target = tmp_path / 'big_out.bin'
+    source.write_bytes(b'X' * (256 * 1024))
+    target.write_bytes(b'original-target')
+
+    cancel_ev = threading.Event()
+    sleep_calls: list[float] = []
+    monkeypatch.setattr(time, 'sleep', lambda s: sleep_calls.append(s))
+
+    def abort_after_first_chunk(copied: int, _total: int):
+        cancel_ev.set()
+
+    with pytest.raises(InterruptedError):
+        robust_copy(
+            source,
+            target,
+            max_retries=3,
+            initial_delay=5.0,
+            cancel_event=cancel_ev,
+            progress_callback=abort_after_first_chunk,
+            chunk_threshold=0,
+            chunk_size=64 * 1024,
+        )
+
+    assert sleep_calls == []
+    assert target.read_bytes() == b'original-target'
+    assert not (tmp_path / 'big_out.bin.tmp').exists()

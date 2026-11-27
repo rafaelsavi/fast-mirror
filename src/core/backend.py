@@ -237,7 +237,16 @@ class CompareDirs:
                 source_rel_lower = source_file.rel_to_root.lower()
                 target_file = target_rel_paths_lower.get(source_rel_lower)
                 if target_file is not None:
-                    success, same = compare_files(source_file, target_file, comparison_method=self.comparison_method)
+                    success, same = (
+                        compare_files(
+                            source_file,
+                            target_file,
+                            comparison_method=self.comparison_method,
+                            cancel_requested=self.cancel_requested,
+                        )
+                        if self.cancel_requested is not None
+                        else compare_files(source_file, target_file, comparison_method=self.comparison_method)
+                    )
                     if success and same:
                         if not target_file.has_cached_stats and source_file.has_cached_stats:
                             target_file.copy_stats_from(source_file)
@@ -274,7 +283,16 @@ class CompareDirs:
                 # Check if the file name exists in both source and target
                 if source_file.name in target_filenames:
                     target_file = target_filenames[source_file.name]
-                    success, same = compare_files(source_file, target_file, comparison_method=self.comparison_method)
+                    success, same = (
+                        compare_files(
+                            source_file,
+                            target_file,
+                            comparison_method=self.comparison_method,
+                            cancel_requested=self.cancel_requested,
+                        )
+                        if self.cancel_requested is not None
+                        else compare_files(source_file, target_file, comparison_method=self.comparison_method)
+                    )
                     if success and same:
                         if not target_file.has_cached_stats and source_file.has_cached_stats:
                             target_file.copy_stats_from(source_file)
@@ -319,7 +337,7 @@ class CompareDirs:
                 logger.info('Comparing files aborted due to cancellation request')
                 break
             log_progress('Compared', i, n_files, start_time, interval=5_000)
-            file.compare(self.comparison_method)
+            file.compare(self.comparison_method, cancel_requested=self.cancel_requested)
 
     def remove_compare_failures(self):
         """
@@ -526,6 +544,8 @@ class SyncDirs:
         self.files_moved: list[tuple[tuple[str, str], bool]] = list()
         self.files_deleted: list[tuple[str, bool]] = list()
         self._verified_dir_cache: set[str] = set()
+        self._batch_start_time: float = 0.0
+        self._batch_completed_bytes: int = 0
 
         if not self.files_available_to_copy and not self.files_available_to_move and not self.files_available_to_delete:
             logger.info('No files to synchronize')
@@ -674,6 +694,8 @@ class SyncDirs:
 
         n_files = len(items)
         start_time = time.time()
+        self._batch_start_time = start_time
+        self._batch_completed_bytes = 0
         counter_size = 0
         copy_speed = ''
         log_interval = min(100, max(1, n_files // 10))
@@ -708,11 +730,15 @@ class SyncDirs:
                 if success:
                     if action_name == 'copy':
                         counter_size += int(bytes_transferred)
+                        self._batch_completed_bytes = counter_size
                         elapsed = max(0.001, time.time() - start_time)
                         copy_speed = f'Avg. copy speed: {format_size(counter_size / elapsed)}/s'
                         log_progress('Copied', i, n_files, start_time, interval=log_interval, cstm_msg=copy_speed)
                     else:
                         log_progress(meta['past'], i, n_files, start_time, interval=log_interval)
+            except InterruptedError:
+                logger.info(f'{meta["title"]} aborted mid-file due to user cancellation request')
+                break
             except Exception as e:
                 error_msg = str(e) if length_check == '' else f'{length_check} ({e})'
                 logger.error(f"There was an error while {meta['gerund']} file '{primary_path}'. Exception: {error_msg}")
@@ -754,6 +780,16 @@ class SyncDirs:
 
         size = get_size(str(source))
         logger.debug(f"Copying file {i:,} of {n_files:,}: '{source}' -> '{target}' ({format_size(size)})")
+
+        def _on_chunk_progress(copied_bytes: int, total_bytes: int) -> None:
+            if self.progress_callback is None or copied_bytes >= total_bytes:
+                return
+            live_bytes = self._batch_completed_bytes + copied_bytes
+            elapsed = max(0.001, time.time() - (self._batch_start_time or time.time()))
+            live_speed = f'Avg. copy speed: {format_size(live_bytes / elapsed)}/s'
+            with contextlib.suppress(Exception):
+                self.progress_callback('copy', max(0, i - 1), n_files, live_bytes, str(source), live_speed)
+
         robust_copy(
             source,
             target,
@@ -761,6 +797,8 @@ class SyncDirs:
             initial_delay=self.retry_delay,
             backoff_factor=self.backoff_factor,
             verified_dir_cache=self._verified_dir_cache,
+            cancel_event=self.cancel_requested,
+            progress_callback=_on_chunk_progress if self.progress_callback is not None else None,
         )
         if isinstance(target, CstmPath):
             with contextlib.suppress(Exception):

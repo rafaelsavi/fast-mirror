@@ -1,7 +1,7 @@
 import datetime
-import filecmp
 import hashlib
 import os
+import threading
 import time
 from collections import namedtuple
 from os import PathLike
@@ -317,18 +317,36 @@ class File:
             raise CustomException('Comparison has not been performed yet.')
         return not self._compare_success
 
-    def compare(self, compare_method: CompareMethod = CompareMethod.METADATA) -> None:
+    def compare(
+        self,
+        compare_method: CompareMethod = CompareMethod.METADATA,
+        cancel_requested: threading.Event | None = None,
+    ) -> None:
         if self._compare_success is None:
             if self.source and self.target:
-                self._compare_success, self._same = compare_files(
-                    self.source, self.target, comparison_method=compare_method
-                )
+                if cancel_requested is not None:
+                    self._compare_success, self._same = compare_files(
+                        self.source,
+                        self.target,
+                        comparison_method=compare_method,
+                        cancel_requested=cancel_requested,
+                    )
+                else:
+                    self._compare_success, self._same = compare_files(
+                        self.source,
+                        self.target,
+                        comparison_method=compare_method,
+                    )
             else:
                 raise CustomException(f"Cannot compare files '{self.source}' and '{self.target}'. One of them is None.")
 
 
 def compare_files(
-    f1: CstmPath, f2: CstmPath, comparison_method: CompareMethod = CompareMethod.METADATA
+    f1: CstmPath,
+    f2: CstmPath,
+    comparison_method: CompareMethod = CompareMethod.METADATA,
+    cancel_requested: threading.Event | None = None,
+    chunk_size: int = 1024 * 1024,
 ) -> tuple[bool, bool]:
     same = False
     success = False
@@ -344,7 +362,25 @@ def compare_files(
             else:
                 same = False
         elif comparison_method == CompareMethod.CONTENT:
-            same = False if f1.stats.st_size != f2.stats.st_size else filecmp.cmp(f1, f2, False)
+            s1_size = f1.stats.st_size
+            if s1_size != f2.stats.st_size:
+                same = False
+            elif s1_size == 0:
+                same = True
+            else:
+                effective_chunk_size = max(64 * 1024, chunk_size)
+                same = True
+                with open(f1, 'rb') as fp1, open(f2, 'rb') as fp2:
+                    while True:
+                        if cancel_requested is not None and cancel_requested.is_set():
+                            return False, False
+                        b1 = fp1.read(effective_chunk_size)
+                        b2 = fp2.read(effective_chunk_size)
+                        if b1 != b2:
+                            same = False
+                            break
+                        if not b1:
+                            break
         else:
             raise CustomException(f'Unknown comparison method: {comparison_method}')
         success = True

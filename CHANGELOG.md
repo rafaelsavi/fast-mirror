@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 The version is centrally maintained in `pyproject.toml`.
 
+## [1.5.2] - 2026-11-27
+
+### Added
+- **Interruptible Chunked Copy & Content Compare (`core/file_ops.py`, `core/file.py`, `core/backend.py`)**:
+  - Updated `robust_copy` to stream files above 4 MiB in 1 MiB chunks, checking `cancel_event` per chunk, reporting intra-file byte progress/speed to `SyncDirs`, and cleaning up `.tmp` staging files immediately on cancellation without retry delays.
+  - Replaced blocking `filecmp.cmp` in `CompareMethod.CONTENT` with interruptible 1 MiB chunked binary comparison respecting `cancel_requested`.
+
 ## [1.5.1] - 2026-11-27
 
 ### Changed

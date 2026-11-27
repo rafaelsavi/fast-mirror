@@ -1058,3 +1058,33 @@ def test_sync_dirs_headless_confirm_callback(tmp_path):
     assert approved_sync.files_copied[0][1] is True
     assert (target_dir / 'keep.txt').exists()
     assert not (target_dir / 'skip.txt').exists()
+
+
+def test_compare_files_content_cancel_mid_file(tmp_path):
+    """Verify chunked content comparison aborts cleanly when cancel_requested is triggered."""
+    import threading
+
+    from core.file import CstmPath, compare_files
+
+    src = tmp_path / 'src'
+    tgt = tmp_path / 'tgt'
+    src.mkdir()
+    tgt.mkdir()
+    f1 = src / 'data.bin'
+    f2 = tgt / 'data.bin'
+    f1.write_bytes(b'1234' * (64 * 1024))
+    f2.write_bytes(b'1234' * (64 * 1024))
+
+    p1 = CstmPath(f1, root_dir=src)
+    p2 = CstmPath(f2, root_dir=tgt)
+    cancel_ev = threading.Event()
+    cancel_ev.set()
+
+    success, same = compare_files(
+        p1,
+        p2,
+        comparison_method=CompareMethod.CONTENT,
+        cancel_requested=cancel_ev,
+        chunk_size=64 * 1024,
+    )
+    assert (success, same) == (False, False)

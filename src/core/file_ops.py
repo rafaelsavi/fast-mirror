@@ -4,10 +4,15 @@ import errno
 import os
 import shutil
 import stat
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from utils.logger import logger
+
+DEFAULT_COPY_CHUNK_THRESHOLD = 4 * 1024 * 1024  # 4 MiB
+DEFAULT_COPY_CHUNK_SIZE = 1024 * 1024  # 1 MiB
 
 
 def get_actual_case_name(path: str | os.PathLike[str]) -> str | None:
@@ -156,19 +161,26 @@ def robust_copy(
     initial_delay: float = 1.0,
     backoff_factor: float = 2.0,
     verified_dir_cache: set[str] | None = None,
+    cancel_event: threading.Event | None = None,
+    progress_callback: Callable[[int, int], None] | None = None,
+    chunk_threshold: int = DEFAULT_COPY_CHUNK_THRESHOLD,
+    chunk_size: int = DEFAULT_COPY_CHUNK_SIZE,
 ) -> None:
     """
     Copy file from source to target with exponential backoff retries for network resilience and permission recovery.
 
     Writes to a temporary staging file in the target directory and atomically replaces the destination.
-    If transient errors, failures, or thread abortions (SystemExit) occur, incomplete files are guaranteed
-    to be cleaned up in a finally block.
+    Files exceeding ``chunk_threshold`` are streamed in chunks so cancellation is responsive mid-transfer
+    and ``progress_callback(copied_bytes, total_bytes)`` receives intra-file updates.
+    If transient errors, cancellations, or thread abortions occur, incomplete temporary files are cleaned up
+    in a finally block.
     """
     source_str = str(source)
     target_str = str(target)
     target_dir = os.path.dirname(target_str)
     temp_target = f'{target_str}.tmp'
     delay = initial_delay
+    effective_chunk_size = max(64 * 1024, chunk_size)
 
     if not os.path.isfile(source_str):
         raise FileNotFoundError(f"Source file does not exist: '{source_str}'")
@@ -176,6 +188,9 @@ def robust_copy(
     for attempt in range(1, max(1, max_retries) + 1):
         completed = False
         try:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError('Copy cancelled')
+
             ensure_directory_case(target_dir, verified_cache=verified_dir_cache)
             # Remove any stale temporary file left from an earlier crash or power loss
             if os.path.isfile(temp_target):
@@ -185,12 +200,36 @@ def robust_copy(
                 except Exception as pre_clean_err:
                     logger.debug(f"Could not remove stale temp file '{temp_target}': {pre_clean_err}")
 
-            shutil.copy2(source_str, temp_target)
+            file_size = os.path.getsize(source_str)
+            if file_size <= chunk_threshold:
+                shutil.copy2(source_str, temp_target)
+            else:
+                copied_bytes = 0
+                with open(source_str, 'rb') as src_f, open(temp_target, 'wb') as dst_f:
+                    while True:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise InterruptedError('Copy cancelled')
+                        buf = src_f.read(effective_chunk_size)
+                        if not buf:
+                            break
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise InterruptedError('Copy cancelled')
+                        dst_f.write(buf)
+                        copied_bytes += len(buf)
+                        if progress_callback is not None:
+                            with contextlib.suppress(Exception):
+                                progress_callback(copied_bytes, file_size)
+                shutil.copystat(source_str, temp_target)
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError('Copy cancelled')
+
             if os.path.isfile(target_str):
                 unlock_file_attributes(target_str)
             os.replace(temp_target, target_str)
             completed = True
             return
+        except InterruptedError:
+            raise
         except FileNotFoundError:
             # Permanent error (e.g. source disappeared) - fail fast without retries
             raise
