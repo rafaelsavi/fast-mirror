@@ -240,6 +240,22 @@ class TrayableTk(tk.Tk):
         super().destroy()
 
     def finalize_quit(self, force: bool = False):
+        if not force and self._is_operation_running():
+            with contextlib.suppress(Exception):
+                self.deiconify()
+                self.lift()
+            confirm_stop = messagebox.askyesno(
+                'Operation in Progress',
+                'A backup or comparison operation is currently running.\n\n'
+                'Are you sure you want to stop it and quit FastMirror?',
+                parent=self,
+            )
+            if not confirm_stop:
+                return
+            if self._on_stop_operation is not None:
+                with contextlib.suppress(Exception):
+                    self._on_stop_operation()
+
         if not force and self._on_exit_check is not None:
             try:
                 can_exit = self._on_exit_check()
@@ -261,13 +277,20 @@ class TrayableTk(tk.Tk):
         if not self._tray_icon:
             self.finalize_quit()
             return
-        close_confirmation = messagebox.askyesno(
-            'Warning', 'The application is still running in the system tray, are you sure you want to finalize it?'
+        choice = messagebox.askyesnocancel(
+            'Close FastMirror',
+            'Do you want to minimize FastMirror to the system tray so scheduled backups continue running?\n\n'
+            '• Yes: Minimize to System Tray\n'
+            '• No: Quit FastMirror completely\n'
+            '• Cancel: Keep window open',
+            parent=self,
         )
-        if close_confirmation:
+        if choice is True:
+            self.withdraw()
+        elif choice is False:
             self.finalize_quit()
         else:
-            self.withdraw()
+            return
 
     def add_system_tray_icon(self):
         if is_test_or_agent_mode():

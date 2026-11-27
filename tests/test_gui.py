@@ -2852,3 +2852,92 @@ def test_scheduled_confirm_popup_notifies_when_minimized(tmp_path, monkeypatch):
         assert notifications[0][1] == 'FastMirror - Action Required'
     finally:
         gui.root.destroy()
+
+
+def test_variable_traces_not_duplicated(monkeypatch):
+    """Verify legacy sync variables only register a single bidirectional trace listener per variable."""
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        root.destroy()
+    except tk.TclError:
+        pytest.skip('Tkinter display not available')
+
+    from gui.gui import Gui
+
+    monkeypatch.setattr(tk.Tk, 'mainloop', lambda self: None)
+    monkeypatch.setattr(Gui, 'load_config', lambda self: None)
+    monkeypatch.setattr(Gui, 'backend_watchdog', lambda self: None)
+    monkeypatch.setattr(Gui, 'log_queue_watchdog', lambda self: None)
+
+    gui = Gui()
+    try:
+        assert len(gui.checkbox_var_metadata_comparison.trace_info()) == 1
+        assert len(gui.checkbox_var_use_mirror.trace_info()) == 1
+        assert len(gui.checkbox_var_build_mirror.trace_info()) == 1
+        assert len(gui.checkbox_var_reset_mirror.trace_info()) == 1
+
+        # Re-invoking _bind_sync_traces must be idempotent
+        gui.actions_panel._bind_sync_traces()
+        assert len(gui.checkbox_var_metadata_comparison.trace_info()) == 1
+        assert len(gui.checkbox_var_use_mirror.trace_info()) == 1
+
+        gui.radio_var_compare_method.set('content')
+        assert gui.checkbox_var_metadata_comparison.get() is False
+        gui.checkbox_var_metadata_comparison.set(True)
+        assert gui.radio_var_compare_method.get() == 'metadata'
+    finally:
+        gui.root.destroy()
+
+
+def test_tray_on_closing_and_running_quit_guard(monkeypatch):
+    """Verify Close prompt supports Minimize/Quit/Cancel and finalize_quit guards active operations."""
+    try:
+        test_root = tk.Tk()
+        test_root.withdraw()
+        test_root.destroy()
+    except tk.TclError:
+        pytest.skip('Tkinter display not available')
+
+    from unittest.mock import MagicMock
+
+    from gui.tray import TrayableTk
+
+    tray = TrayableTk()
+    tray._tray_icon = MagicMock()
+    withdrawn_calls: list[bool] = []
+    quit_calls: list[bool] = []
+    monkeypatch.setattr(tray, 'withdraw', lambda: withdrawn_calls.append(True))
+
+    # 1. Cancel (None) keeps window open (neither withdraws nor quits)
+    monkeypatch.setattr(tray, 'finalize_quit', lambda force=False: quit_calls.append(True))
+    monkeypatch.setattr('gui.tray.messagebox.askyesnocancel', lambda *a, **k: None)
+    tray.on_closing()
+    assert withdrawn_calls == []
+    assert quit_calls == []
+
+    # 2. Yes (True) minimizes to system tray
+    monkeypatch.setattr('gui.tray.messagebox.askyesnocancel', lambda *a, **k: True)
+    tray.on_closing()
+    assert len(withdrawn_calls) == 1
+    assert quit_calls == []
+
+    # 3. No (False) quits completely
+    monkeypatch.setattr('gui.tray.messagebox.askyesnocancel', lambda *a, **k: False)
+    tray.on_closing()
+    assert len(quit_calls) == 1
+
+    # 4. Active-operation guard in real finalize_quit
+    monkeypatch.undo()
+    stop_calls: list[bool] = []
+    tray.set_tray_callbacks(is_running=lambda: True, on_stop_operation=lambda: stop_calls.append(True))
+
+    monkeypatch.setattr('gui.tray.messagebox.askyesno', lambda *a, **k: False)
+    tray.finalize_quit()
+    assert stop_calls == []
+    assert tray._is_closing is False
+
+    monkeypatch.setattr('gui.tray.messagebox.askyesno', lambda *a, **k: True)
+    tray.finalize_quit()
+    assert stop_calls == [True]
+    assert tray._is_closing is True

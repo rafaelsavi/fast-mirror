@@ -100,42 +100,6 @@ class Gui:
         self.text_var_status = tk.StringVar(master=self.root, value=BackendThreadStatus.STANDBY.value)
         self.text_var_next_appointment = tk.StringVar(master=self.root, value='Schedule is not activated')
 
-        # Backward compatibility bidirectional sync traces
-        def _sync_compare_to_meta(*_):
-            self.checkbox_var_metadata_comparison.set(self.radio_var_compare_method.get() == 'metadata')
-
-        def _sync_meta_to_compare(*_):
-            self.radio_var_compare_method.set('metadata' if self.checkbox_var_metadata_comparison.get() else 'content')
-
-        self.radio_var_compare_method.trace_add('write', _sync_compare_to_meta)
-        self.checkbox_var_metadata_comparison.trace_add('write', _sync_meta_to_compare)
-
-        def _sync_reset_to_build(*_):
-            reset = self.checkbox_var_reset_mirror.get()
-            if self.checkbox_var_build_mirror.get() != reset:
-                self.checkbox_var_build_mirror.set(reset)
-            if self.checkbox_var_use_mirror.get() == reset:
-                self.checkbox_var_use_mirror.set(not reset)
-
-        def _sync_build_to_reset(*_):
-            build = self.checkbox_var_build_mirror.get()
-            if self.checkbox_var_reset_mirror.get() != build:
-                self.checkbox_var_reset_mirror.set(build)
-            if build and self.checkbox_var_use_mirror.get():
-                self.checkbox_var_use_mirror.set(False)
-
-        def _sync_use_to_reset(*_):
-            use = self.checkbox_var_use_mirror.get()
-            if use:
-                if self.checkbox_var_build_mirror.get():
-                    self.checkbox_var_build_mirror.set(False)
-                if self.checkbox_var_reset_mirror.get():
-                    self.checkbox_var_reset_mirror.set(False)
-
-        self.checkbox_var_reset_mirror.trace_add('write', _sync_reset_to_build)
-        self.checkbox_var_build_mirror.trace_add('write', _sync_build_to_reset)
-        self.checkbox_var_use_mirror.trace_add('write', _sync_use_to_reset)
-
         # Model objects
         self.checkbox_default_actions = DefaultActions(master=self.root)
         self.week_days = WeekDays(master=self.root)

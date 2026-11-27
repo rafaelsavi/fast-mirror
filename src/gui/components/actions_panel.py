@@ -173,7 +173,10 @@ class ActionsPanel(ttk.LabelFrame):
         self._create_widgets()
 
     def _bind_sync_traces(self):
-        """Bind trace listeners to synchronize new and legacy variables."""
+        """Bind trace listeners to synchronize new and legacy variables without duplicating listeners."""
+        if getattr(self.radio_var_compare_method, '_fm_sync_traces_bound', False):
+            return
+        self.radio_var_compare_method._fm_sync_traces_bound = True  # type: ignore[attr-defined]
 
         def _sync_radio_to_cb(*_):
             is_meta = self.radio_var_compare_method.get() == 'metadata'

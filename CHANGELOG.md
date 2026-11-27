@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 The version is centrally maintained in `pyproject.toml`.
 
+## [1.5.8] - 2026-11-27
+
+### Changed
+- **Close & Quit Safety UX (`gui/tray.py`)**:
+  - Updated `TrayableTk.on_closing` to present an explicit `Yes (Minimize to System Tray) / No (Quit completely) / Cancel (Keep window open)` prompt instead of an ambiguous close dialog.
+  - Added an active-operation confirmation prompt in `TrayableTk.finalize_quit` that warns the user and stops any running backup/comparison cleanly before exiting.
+- **Variable Trace Deduplication (`gui/gui.py`, `gui/components/actions_panel.py`)**:
+  - Removed duplicate bidirectional variable traces in `Gui.__init__` so `ActionsPanel._bind_sync_traces()` is the sole idempotent owner.
+
 ## [1.5.7] - 2026-11-27
 
 ### Added
