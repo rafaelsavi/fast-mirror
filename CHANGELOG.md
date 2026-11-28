@@ -7,83 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 The version is centrally maintained in `pyproject.toml`.
 
-## [1.5.9] - 2026-11-27
-
-### Fixed
-- **NTFS Junction Traversal Preserved (`core/file.py`)**:
-  - Restored traversal of NTFS directory junctions in `CstmPath.get_from_dir` so existing junction-backed folders continue to synchronize normally, while keeping skip detection and `WARNING` summaries exclusively for symbolic links (`is_symlink()`).
-- **Dedicated Cancellation Exception (`core/file_ops.py`, `core/backend.py`)**:
-  - Replaced `InterruptedError` with a dedicated `CopyCancelledError` exception in `robust_copy` and `SyncDirs._execute_batch` so OS-level `EINTR` signals can never be mistaken for cooperative user cancellation.
-- **Updater Sentinel & Schedule Overlap Guard (`utils/updater.py`, `gui/gui.py`)**:
-  - Guarded `is_newer_version` against the `'0.0.0'` fallback version sentinel and updated `last_realized_sync` on sync completion so manual syncs spanning across a scheduled slot do not immediately re-trigger a duplicate scheduled run.
-
-### Changed
-- **Confirmation Popup & Backend Cleanup (`gui/confirmation_popup.py`, `core/backend.py`, `gui/gui.py`)**:
-  - Consolidated confirmation popup thread dispatch and cleanup into `run_confirmation_popup()` and removed test-only compatibility shims from `core/backend.py` and `core/file.py`.
-
-## [1.5.8] - 2026-11-27
-
-### Changed
-- **Close & Quit Safety UX (`gui/tray.py`)**:
-  - Updated `TrayableTk.on_closing` to present an explicit `Yes (Minimize to System Tray) / No (Quit completely) / Cancel (Keep window open)` prompt instead of an ambiguous close dialog.
-  - Added an active-operation confirmation prompt in `TrayableTk.finalize_quit` that warns the user and stops any running backup/comparison cleanly before exiting.
-- **Variable Trace Deduplication (`gui/gui.py`, `gui/components/actions_panel.py`)**:
-  - Removed duplicate bidirectional variable traces in `Gui.__init__` so `ActionsPanel._bind_sync_traces()` is the sole idempotent owner.
-
-## [1.5.7] - 2026-11-27
-
-### Added
-- **Dirty Profile Indicator & Switch Confirmation (`gui/gui.py`, `gui/components/actions_panel.py`, `gui/components/paths_panel.py`)**:
-  - Added live unsaved-changes indication in the window title (`*`) and `Save *` button badge as settings are edited.
-  - Added a `Save / Discard / Cancel` prompt when switching profiles via the combobox dropdown while edits are unsaved.
-- **Schedule Reliability UX (`gui/gui.py`)**:
-  - Added missed-appointment catch-up (within a 12-hour window) in `backend_watchdog` when waking from system sleep or standby.
-  - Added a system tray notification when a scheduled run pauses on action confirmation while minimized or withdrawn to tray.
-
-## [1.5.6] - 2026-11-27
-
-### Changed
-- **Throttled Telemetry & Taskbar Updates (`gui/gui.py`)**:
-  - Coalesced worker scan and sync progress dispatches into a single combined `TelemetryBar` + `TaskbarProgress` UI callback capped at ~25 FPS (`40 ms` interval), while always flushing phase transitions and final items immediately.
-  - Added generation-guarded cleanup (`_clear_pending_progress`) in `backend_thread`'s `finally` block so stale delayed progress callbacks never overwrite the `Ready` state.
-
-## [1.5.5] - 2026-11-27
-
-### Changed
-- **Immediate Operation Dispatch (`gui/gui.py`)**:
-  - Replaced `ModernButton` widget-relief polling with explicit `_toggle_quick_compare` and `_toggle_sync_now` state properties while keeping button relief styles synchronized.
-  - Dispatched `Sync Now`, `Start Compare`, and tray action triggers immediately (`0 ms` lag) instead of waiting up to 1,000 ms for the next `backend_watchdog` tick.
-
-## [1.5.4] - 2026-11-27
-
-### Changed
-- **Main-Thread UI Responsiveness (`gui/gui.py`, `gui/components/paths_panel.py`)**:
-  - Moved blocking volume-serial relocation and source/target directory/SMB reachability checks out of `Gui.call_backend_thread()` into `Gui._resolve_reachable_dirs()` running on the background `WorkerThread`.
-  - Updated `PathsPanel._update_pair_stats()`, `_remove_single_pair()`, and `open_selected_folder()` fallback to use zero-I/O `get_configured_pairs()`.
-
-## [1.5.3] - 2026-11-27
-
-### Added
-- **Symlink & Junction Skip Reporting (`core/file.py`)**:
-  - Updated `CstmPath.get_from_dir` to detect skipped symbolic links and NTFS junctions, log individual entries at `DEBUG`, and emit a per-directory `WARNING` summary when links are skipped.
-
-### Changed
-- **Legacy Cleanup (`gui/components/log_panel.py`, `utils/constants.py`)**:
-  - Updated the default exported log filename to `fastmirror_log_<timestamp>.txt`, updated the fallback version sentinel in `utils/constants.py`, and removed stale `src/automatic_backup.egg-info` packaging metadata.
-
-## [1.5.2] - 2026-11-27
+## [1.6.0] - 2026-11-28
 
 ### Added
 - **Interruptible Chunked Copy & Content Compare (`core/file_ops.py`, `core/file.py`, `core/backend.py`)**:
-  - Updated `robust_copy` to stream files above 4 MiB in 1 MiB chunks, checking `cancel_event` per chunk, reporting intra-file byte progress/speed to `SyncDirs`, and cleaning up `.tmp` staging files immediately on cancellation without retry delays.
+  - Updated `robust_copy` to stream files above 4 MiB in 1 MiB chunks with a dedicated `CopyCancelledError` cancellation path, intra-file byte progress/speed reporting, and immediate `.tmp` cleanup without retry delays.
   - Replaced blocking `filecmp.cmp` in `CompareMethod.CONTENT` with interruptible 1 MiB chunked binary comparison respecting `cancel_requested`.
-
-## [1.5.1] - 2026-11-27
+- **Collision-Safe Move Staging for Swaps & Chains (`core/backend.py`)**:
+  - Added dependency-ordered chain execution and transactional cycle staging in `SyncDirs.move_files()` when cross-move source/target collisions exist (e.g. `A -> B` and `B -> A`, multi-step chains, or case-colliding cross-folder swaps), leaving normal non-colliding moves on the untouched fast path.
+- **Symbolic Link Skip Reporting (`core/file.py`)**:
+  - Updated `CstmPath.get_from_dir` to detect skipped symbolic links (`is_symlink()`), log individual paths at `DEBUG`, and emit a per-directory `WARNING` summary while preserving traversal of NTFS directory junctions.
+- **Dirty Profile Indicator & Switch Confirmation (`gui/gui.py`, `gui/components/actions_panel.py`, `gui/components/paths_panel.py`)**:
+  - Added live unsaved-changes indication in the window title (`*`) and `Save *` button badge, plus a `Save / Discard / Cancel` prompt when switching profiles via the combobox dropdown with unsaved edits.
+- **Schedule Reliability & Tray Notifications (`gui/gui.py`)**:
+  - Added missed-appointment catch-up (within a 12-hour window) in `backend_watchdog` after system sleep/standby, with overlap protection so manual syncs spanning a scheduled slot do not re-trigger redundantly.
+  - Added a system tray notification when a scheduled sync pauses on action confirmation while minimized or withdrawn to tray.
 
 ### Changed
-- **Backend Decoupling (`core/backend.py`, `utils/utils.py`, `gui/gui.py`, `gui/widgets.py`)**:
-  - Moved the `Action` enum into `src/utils/utils.py` (with backward-compatible re-export in `src/gui/widgets.py`) and removed top-level `tkinter` and `gui` imports from `src/core/backend.py`.
-  - Added an injectable `confirm_callback` parameter to `SyncDirs` (wired from `Gui._confirm_sync_actions`) so synchronization runs cleanly headlessly without requiring a Tkinter root window.
+- **Backend Decoupling & Shared Confirmation Runner (`core/backend.py`, `utils/utils.py`, `gui/confirmation_popup.py`, `gui/gui.py`, `gui/widgets.py`)**:
+  - Moved the `Action` enum into `src/utils/utils.py` (re-exported in `src/gui/widgets.py`), removed top-level `tkinter` and `gui` imports from `src/core/backend.py`, added `confirm_callback` injection to `SyncDirs`, and consolidated popup dispatch/cleanup into `run_confirmation_popup()`.
+- **Main-Thread Responsiveness & Immediate Run Dispatch (`gui/gui.py`, `gui/components/paths_panel.py`)**:
+  - Offloaded blocking volume-serial relocation and source/target/SMB reachability checks from `Gui.call_backend_thread()` onto the background `WorkerThread`, and switched `PathsPanel` badge/fallback helpers to zero-I/O `get_configured_pairs()`.
+  - Dispatched `Sync Now`, `Start Compare`, and tray triggers immediately (`0 ms` lag) using explicit state properties instead of 1,000 ms button-relief polling.
+  - Coalesced worker scan and sync progress callbacks into unified `TelemetryBar` + `TaskbarProgress` updates capped at ~25 FPS (`40 ms`) with generation-guarded standby cleanup.
+- **Close/Quit Safety UX & Trace Cleanup (`gui/tray.py`, `gui/gui.py`, `gui/components/actions_panel.py`, `gui/components/log_panel.py`, `utils/updater.py`)**:
+  - Upgraded `TrayableTk.on_closing` to an explicit `Minimize to System Tray / Quit / Cancel` prompt and added an active-operation confirmation guard in `finalize_quit`.
+  - Deduplicated bidirectional variable traces in `Gui.__init__`, renamed default exported logs to `fastmirror_log_<timestamp>.txt`, and guarded `is_newer_version` against the `'0.0.0'` fallback version sentinel.
 
 ## [1.5.0] - 2026-11-20
 
