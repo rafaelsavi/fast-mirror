@@ -5,7 +5,7 @@ import inspect
 import os
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable
 from copy import copy
 from typing import Any
@@ -848,9 +848,278 @@ class SyncDirs:
         self.files_copied = []
         self._execute_batch(self.files_requested_to_copy, 'copy', self._copy_file, self.files_copied)
 
+    @staticmethod
+    def _norm_move_key(path: CstmPath | str) -> str:
+        """Return a lexical, case-normalized path key without performing disk or network I/O."""
+        return os.path.normcase(os.path.normpath(str(path)))
+
     def move_files(self):
         self.files_moved = []
-        self._execute_batch(self.files_requested_to_move, 'move', self._move_file, self.files_moved)
+        moves = self.files_requested_to_move
+        if not moves:
+            return
+
+        src_index: dict[str, int] = {}
+        for idx, (src, _dst) in enumerate(moves):
+            src_index.setdefault(self._norm_move_key(src), idx)
+
+        has_collision = any(
+            (blk := src_index.get(self._norm_move_key(dst))) is not None and blk != idx
+            for idx, (_src, dst) in enumerate(moves)
+        )
+        if not has_collision:
+            self._execute_batch(moves, 'move', self._move_file, self.files_moved)
+            return
+
+        self._move_files_collision_safe(moves, src_index)
+
+    def _run_single_move_step(
+        self,
+        actual_pair: tuple[CstmPath | str, CstmPath | str],
+        reported_item: tuple[str, str],
+        step_num: int,
+        n_files: int,
+        start_time: float,
+        log_interval: int,
+        *,
+        record_result: bool = True,
+    ) -> bool:
+        """Execute a single move via _move_file with standard error logging and progress callbacks."""
+        length_check = str(check_length(reported_item[0]) + '  ' + check_length(reported_item[1])).strip()
+        success = False
+        try:
+            res = self._move_file(actual_pair, step_num, n_files)
+            success = res[0] if isinstance(res, tuple) else bool(res)
+            if success:
+                log_progress('Moved', step_num, n_files, start_time, interval=log_interval)
+        except Exception as e:
+            error_msg = str(e) if length_check == '' else f'{length_check} ({e})'
+            logger.error(f"There was an error while moving file '{reported_item[0]}'. Exception: {error_msg}")
+
+        if record_result:
+            self.files_moved.append((reported_item, success))
+            if self.progress_callback is not None:
+                with contextlib.suppress(Exception):
+                    self.progress_callback('move', step_num, n_files, 0, str(reported_item[0]), '')
+        return success
+
+    def _execute_move_cycle(
+        self,
+        cycle: list[int],
+        moves: list[tuple[str, str]],
+        processed_counter: list[int],
+        n_files: int,
+        start_time: float,
+        log_interval: int,
+    ) -> dict[int, bool]:
+        """Break a directed move cycle safely using a temporary staging file in the same target folder."""
+        outcomes: dict[int, bool] = {}
+        c0 = cycle[0]
+        src_0, dst_0 = moves[c0]
+
+        # If src_0 is already absent on disk, the slot is already free so no staging file is needed
+        if not os.path.isfile(src_0):
+            for idx in reversed(cycle[1:]):
+                processed_counter[0] += 1
+                outcomes[idx] = self._run_single_move_step(
+                    moves[idx], moves[idx], processed_counter[0], n_files, start_time, log_interval
+                )
+            processed_counter[0] += 1
+            outcomes[c0] = self._run_single_move_step(
+                moves[c0], moves[c0], processed_counter[0], n_files, start_time, log_interval
+            )
+            return outcomes
+
+        dir_pair_0 = get_dirs_from_path(src_0, self.dirs or [])
+        t_serial_0 = getattr(dir_pair_0, 'target_serial', None)
+        parent_0 = os.path.dirname(src_0)
+        stem_0, ext_0 = os.path.splitext(os.path.basename(src_0))
+        stage_path = os.path.join(parent_0, f'{stem_0}.__fm_stage_{os.getpid()}_{time.time_ns()}__{ext_0}')
+
+        completed_mid_moves: list[tuple[int, str, str]] = []
+        cycle_succeeded = False
+
+        try:
+            logger.info(f"Staging colliding move source '{src_0}' -> '{stage_path}'")
+            robust_move(
+                src_0,
+                stage_path,
+                max_retries=self.max_retries,
+                initial_delay=self.retry_delay,
+                backoff_factor=self.backoff_factor,
+                verified_dir_cache=self._verified_dir_cache,
+            )
+            if self.increment_mirror:
+                self.mirror.replace_path(root_dir=dir_pair_0.target, path=src_0, new_path=stage_path, serial=t_serial_0)
+
+            for idx in reversed(cycle[1:]):
+                m_src, m_dst = moves[idx]
+                ok = self._run_single_move_step(
+                    (m_src, m_dst),
+                    moves[idx],
+                    processed_counter[0] + len(completed_mid_moves) + 1,
+                    n_files,
+                    start_time,
+                    log_interval,
+                    record_result=False,
+                )
+                if not ok:
+                    raise RuntimeError(f"Cycle member move failed: '{m_src}' -> '{m_dst}'")
+                completed_mid_moves.append((idx, m_src, m_dst))
+
+            final_ok = self._run_single_move_step(
+                (stage_path, dst_0),
+                moves[c0],
+                processed_counter[0] + len(completed_mid_moves) + 1,
+                n_files,
+                start_time,
+                log_interval,
+                record_result=False,
+            )
+            if not final_ok:
+                raise RuntimeError(f"Final staged move failed: '{stage_path}' -> '{dst_0}'")
+
+            cycle_succeeded = True
+        except Exception as e:
+            logger.error(f'Rolling back move cycle due to error: {e}')
+            for _idx, m_src, m_dst in reversed(completed_mid_moves):
+                with contextlib.suppress(Exception):
+                    dp = get_dirs_from_path(m_dst, self.dirs or [])
+                    ts = getattr(dp, 'target_serial', None)
+                    robust_move(
+                        m_dst,
+                        m_src,
+                        max_retries=self.max_retries,
+                        initial_delay=self.retry_delay,
+                        backoff_factor=self.backoff_factor,
+                        verified_dir_cache=self._verified_dir_cache,
+                    )
+                    if self.increment_mirror:
+                        self.mirror.replace_path(root_dir=dp.target, path=m_dst, new_path=m_src, serial=ts)
+            if os.path.isfile(stage_path) and not os.path.exists(src_0):
+                with contextlib.suppress(Exception):
+                    robust_move(
+                        stage_path,
+                        src_0,
+                        max_retries=self.max_retries,
+                        initial_delay=self.retry_delay,
+                        backoff_factor=self.backoff_factor,
+                        verified_dir_cache=self._verified_dir_cache,
+                    )
+                    if self.increment_mirror:
+                        self.mirror.replace_path(
+                            root_dir=dir_pair_0.target, path=stage_path, new_path=src_0, serial=t_serial_0
+                        )
+
+        ordered_cycle_indices = [*reversed(cycle[1:]), c0]
+        for idx in ordered_cycle_indices:
+            processed_counter[0] += 1
+            outcomes[idx] = cycle_succeeded
+            self.files_moved.append((moves[idx], cycle_succeeded))
+            if self.progress_callback is not None:
+                with contextlib.suppress(Exception):
+                    self.progress_callback('move', processed_counter[0], n_files, 0, str(moves[idx][0]), '')
+        return outcomes
+
+    def _move_files_collision_safe(self, moves: list[tuple[str, str]], src_index: dict[str, int]) -> None:
+        """Resolve move chains in reverse dependency order and break swap/rotation cycles via staging."""
+        n_files = len(moves)
+        start_time = time.time()
+        log_interval = min(100, max(1, n_files // 10))
+
+        # blocker[i] = j means Move i's destination currently holds Move j's source, so j must run before i
+        blocker: dict[int, int | None] = {}
+        dependents: dict[int, list[int]] = {i: [] for i in range(n_files)}
+        in_degree: dict[int, int] = dict.fromkeys(range(n_files), 0)
+
+        for idx, (_src, dst) in enumerate(moves):
+            blk = src_index.get(self._norm_move_key(dst))
+            if blk is not None and blk != idx:
+                blocker[idx] = blk
+                dependents[blk].append(idx)
+                in_degree[idx] = 1
+            else:
+                blocker[idx] = None
+
+        ready: deque[int] = deque(i for i in range(n_files) if in_degree[i] == 0)
+        done: set[int] = set()
+        processed_counter = [0]
+
+        def _fail_dependents_recursively(failed_idx: int) -> None:
+            stack = list(dependents[failed_idx])
+            while stack:
+                dep = stack.pop()
+                if dep in done:
+                    continue
+                done.add(dep)
+                processed_counter[0] += 1
+                logger.error(
+                    f"Skipping move '{moves[dep][0]}' -> '{moves[dep][1]}' because blocking move from "
+                    f"'{moves[dep][1]}' did not complete."
+                )
+                self.files_moved.append((moves[dep], False))
+                if self.progress_callback is not None:
+                    with contextlib.suppress(Exception):
+                        self.progress_callback('move', processed_counter[0], n_files, 0, str(moves[dep][0]), '')
+                stack.extend(dependents[dep])
+
+        while len(done) < n_files:
+            while ready:
+                if self.cancel_requested and self.cancel_requested.is_set():
+                    logger.info('Moving aborted due to user cancellation request')
+                    return
+                idx = ready.popleft()
+                if idx in done:
+                    continue
+                done.add(idx)
+                processed_counter[0] += 1
+                ok = self._run_single_move_step(
+                    moves[idx], moves[idx], processed_counter[0], n_files, start_time, log_interval
+                )
+                if ok:
+                    for dep in dependents[idx]:
+                        if dep not in done:
+                            in_degree[dep] -= 1
+                            if in_degree[dep] == 0:
+                                ready.append(dep)
+                else:
+                    _fail_dependents_recursively(idx)
+
+            if len(done) >= n_files:
+                break
+            if self.cancel_requested and self.cancel_requested.is_set():
+                logger.info('Moving aborted due to user cancellation request')
+                return
+
+            # Remaining nodes have in_degree > 0; trace blocker links to isolate a pure cycle
+            start_node = next(i for i in range(n_files) if i not in done)
+            visited_order: list[int] = []
+            visited_pos: dict[int, int] = {}
+            curr: int | None = start_node
+            while curr is not None and curr not in visited_pos:
+                visited_pos[curr] = len(visited_order)
+                visited_order.append(curr)
+                curr = blocker[curr]
+
+            if curr is None:
+                # Defensive fallback if graph had an unexpected terminal node
+                ready.append(start_node)
+                continue
+
+            cycle = visited_order[visited_pos[curr] :]
+            for c_idx in cycle:
+                done.add(c_idx)
+
+            outcomes = self._execute_move_cycle(cycle, moves, processed_counter, n_files, start_time, log_interval)
+            for c_idx, ok in outcomes.items():
+                if ok:
+                    for dep in dependents[c_idx]:
+                        if dep not in done:
+                            in_degree[dep] -= 1
+                            if in_degree[dep] == 0:
+                                ready.append(dep)
+                else:
+                    _fail_dependents_recursively(c_idx)
 
     def delete_files(self):
         self.files_deleted = []

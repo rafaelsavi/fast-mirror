@@ -1088,3 +1088,160 @@ def test_compare_files_content_cancel_mid_file(tmp_path):
         chunk_size=64 * 1024,
     )
     assert (success, same) == (False, False)
+
+
+def test_sync_move_swap_and_chain_collision_staging(tmp_path):
+    """Verify 2-file swaps, 3-file cycles, and multi-step chains preserve all files and mirror entries."""
+    source = tmp_path / 'Source'
+    target = tmp_path / 'Target'
+    source.mkdir()
+    target.mkdir()
+
+    # 1. End-to-end case-colliding cross-folder swap discovered by CompareDirs on Windows
+    (target / 'Sub1').mkdir()
+    (target / 'Sub2').mkdir()
+    (source / 'Sub1').mkdir()
+    (source / 'Sub2').mkdir()
+
+    f_low_tgt = target / 'Sub1' / 'report.pdf'
+    f_up_tgt = target / 'Sub2' / 'REPORT.PDF'
+    f_low_tgt.write_bytes(b'low-payload-111')
+    f_up_tgt.write_bytes(b'UP-PAYLOAD-2222222')
+    os.utime(f_low_tgt, (1_700_000_100.0, 1_700_000_100.0))
+    os.utime(f_up_tgt, (1_700_000_200.0, 1_700_000_200.0))
+
+    # Source has them swapped across Sub1 and Sub2
+    f_up_src = source / 'Sub1' / 'REPORT.PDF'
+    f_low_src = source / 'Sub2' / 'report.pdf'
+    f_up_src.write_bytes(b'UP-PAYLOAD-2222222')
+    f_low_src.write_bytes(b'low-payload-111')
+    os.utime(f_up_src, (1_700_000_200.0, 1_700_000_200.0))
+    os.utime(f_low_src, (1_700_000_100.0, 1_700_000_100.0))
+
+    mirror = MirrorDatabase(path=str(tmp_path / 'mirror.db'))
+    dirs = [DirectoryPair(str(source), str(target))]
+
+    compare = CompareDirs(mirror=mirror, dirs=dirs, exclusions=[], use_mirror=False, increment_mirror=True)
+    assert len(compare.files_to_move) == 2
+
+    sync = SyncDirs(
+        files_to_copy=compare.files_to_copy,
+        files_to_move=compare.files_to_move,
+        files_to_delete=compare.files_to_delete,
+        mirror=mirror,
+        root_gui=None,
+        dirs=dirs,
+        default_actions=[Action.COPY, Action.MOVE, Action.DELETE],
+        confirm_sync=False,
+    )
+    assert len(sync.files_moved) == 2
+    assert all(ok for _, ok in sync.files_moved)
+    assert (target / 'Sub1' / 'REPORT.PDF').read_bytes() == b'UP-PAYLOAD-2222222'
+    assert (target / 'Sub2' / 'report.pdf').read_bytes() == b'low-payload-111'
+    assert not any('__fm_stage_' in name for sub in ('Sub1', 'Sub2') for name in os.listdir(target / sub))
+
+    # Mirror cache must match Source with zero differences on subsequent cached compare
+    followup = CompareDirs(mirror=mirror, dirs=dirs, exclusions=[], use_mirror=True, increment_mirror=False)
+    assert followup.files_to_copy == []
+    assert followup.files_to_move == []
+    assert followup.files_to_delete == []
+
+    # 2. Direct 3-file cycle (a -> b -> c -> a) AND 3-step chain (c1 -> c2 -> c3 -> c4)
+    chain_dir = target / 'Chain'
+    chain_dir.mkdir()
+    for name, text in [
+        ('a.txt', 'A'),
+        ('b.txt', 'B'),
+        ('c.txt', 'C'),
+        ('c1.txt', '1'),
+        ('c2.txt', '2'),
+        ('c3.txt', '3'),
+    ]:
+        (chain_dir / name).write_text(text)
+    mirror.add_path(
+        str(target),
+        [chain_dir / n for n in ('a.txt', 'b.txt', 'c.txt', 'c1.txt', 'c2.txt', 'c3.txt')],
+    )
+
+    batch_sync = SyncDirs(
+        files_to_copy=[],
+        files_to_move=[],
+        files_to_delete=[],
+        mirror=mirror,
+        root_gui=None,
+        dirs=dirs,
+        confirm_sync=False,
+    )
+    batch_sync.files_requested_to_move = [
+        # Forward-ordered colliding chain: c1 -> c2, c2 -> c3, c3 -> c4
+        (str(chain_dir / 'c1.txt'), str(chain_dir / 'c2.txt')),
+        (str(chain_dir / 'c2.txt'), str(chain_dir / 'c3.txt')),
+        (str(chain_dir / 'c3.txt'), str(chain_dir / 'c4.txt')),
+        # 3-way rotation cycle: a -> b, b -> c, c -> a
+        (str(chain_dir / 'a.txt'), str(chain_dir / 'b.txt')),
+        (str(chain_dir / 'b.txt'), str(chain_dir / 'c.txt')),
+        (str(chain_dir / 'c.txt'), str(chain_dir / 'a.txt')),
+    ]
+    batch_sync.move_files()
+
+    assert len(batch_sync.files_moved) == 6
+    assert all(ok for _, ok in batch_sync.files_moved)
+    assert not (chain_dir / 'c1.txt').exists()
+    assert (chain_dir / 'c2.txt').read_text() == '1'
+    assert (chain_dir / 'c3.txt').read_text() == '2'
+    assert (chain_dir / 'c4.txt').read_text() == '3'
+    assert (chain_dir / 'a.txt').read_text() == 'C'
+    assert (chain_dir / 'b.txt').read_text() == 'A'
+    assert (chain_dir / 'c.txt').read_text() == 'B'
+    assert not any('__fm_stage_' in name for name in os.listdir(chain_dir))
+
+
+def test_sync_move_cycle_rolls_back_cleanly_on_mid_cycle_error(tmp_path, monkeypatch):
+    """Verify a mid-cycle move failure restores all cycle files and mirror entries with zero leftovers."""
+    import core.backend as backend_mod
+
+    source = tmp_path / 'Source'
+    target = tmp_path / 'Target'
+    source.mkdir()
+    target.mkdir()
+
+    for name, content in [('a.txt', 'alpha'), ('b.txt', 'bravo'), ('c.txt', 'charlie')]:
+        (target / name).write_text(content)
+
+    mirror = MirrorDatabase(path=str(tmp_path / 'mirror.db'))
+    mirror.add_path(str(target), [target / 'a.txt', target / 'b.txt', target / 'c.txt'])
+    dirs = [DirectoryPair(str(source), str(target))]
+
+    real_robust_move = backend_mod.robust_move
+
+    def failing_on_b_to_c(src, dst, *args, **kwargs):
+        if os.path.basename(str(src)) == 'b.txt' and os.path.basename(str(dst)) == 'c.txt':
+            raise PermissionError('Simulated lock on b.txt')
+        return real_robust_move(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(backend_mod, 'robust_move', failing_on_b_to_c)
+
+    sync = SyncDirs(
+        files_to_copy=[],
+        files_to_move=[],
+        files_to_delete=[],
+        mirror=mirror,
+        root_gui=None,
+        dirs=dirs,
+        confirm_sync=False,
+    )
+    sync.files_requested_to_move = [
+        (str(target / 'a.txt'), str(target / 'b.txt')),
+        (str(target / 'b.txt'), str(target / 'c.txt')),
+        (str(target / 'c.txt'), str(target / 'a.txt')),
+    ]
+    sync.move_files()
+
+    assert len(sync.files_moved) == 3
+    assert all(not ok for _, ok in sync.files_moved)
+    assert (target / 'a.txt').read_text() == 'alpha'
+    assert (target / 'b.txt').read_text() == 'bravo'
+    assert (target / 'c.txt').read_text() == 'charlie'
+    assert not any('__fm_stage_' in name for name in os.listdir(target))
+    cached_rels = sorted(p.rel_to_root for p in mirror.get_paths(str(target)))
+    assert cached_rels == ['a.txt', 'b.txt', 'c.txt']
