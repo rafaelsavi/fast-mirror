@@ -13,8 +13,6 @@ The version is centrally maintained in `pyproject.toml`.
 - **Interruptible Chunked Copy & Content Compare (`core/file_ops.py`, `core/file.py`, `core/backend.py`)**:
   - Updated `robust_copy` to stream files above 4 MiB in 1 MiB chunks with a dedicated `CopyCancelledError` cancellation path, intra-file byte progress/speed reporting, and immediate `.tmp` cleanup without retry delays.
   - Replaced blocking `filecmp.cmp` in `CompareMethod.CONTENT` with interruptible 1 MiB chunked binary comparison respecting `cancel_requested`.
-- **Collision-Safe Move Staging for Swaps & Chains (`core/backend.py`)**:
-  - Added dependency-ordered chain execution and transactional cycle staging in `SyncDirs.move_files()` when cross-move source/target collisions exist (e.g. `A -> B` and `B -> A`, multi-step chains, or case-colliding cross-folder swaps), leaving normal non-colliding moves on the untouched fast path.
 - **Symbolic Link Skip Reporting (`core/file.py`)**:
   - Updated `CstmPath.get_from_dir` to detect skipped symbolic links (`is_symlink()`), log individual paths at `DEBUG`, and emit a per-directory `WARNING` summary while preserving traversal of NTFS directory junctions.
 - **Dirty Profile Indicator & Switch Confirmation (`gui/gui.py`, `gui/components/actions_panel.py`, `gui/components/paths_panel.py`)**:
